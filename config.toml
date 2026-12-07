@@ -1,0 +1,47 @@
+# melody-gen 設定檔
+# 修改後重新啟動旋律生成器即可生效。
+
+[similarity]
+# 相似度計算方式：Yin, Reuben, Stepney & Collins (2022),
+# "Measuring When a Music Generation Algorithm Copies Too Much: The Originality
+# Report, Cardinality Score, and Symbolic Fingerprinting by Geometric Hashing",
+# SN Computer Science 3:340。
+#
+# cardinality score：cs(q, r) = max_t |(q + t) ∩ r| / max(|q|, |r|)
+# 平移 t 同時作用在時間與音高，因此對移調不變。
+#
+# 門檻怎麼來的：論文「沒有」提出固定的抄襲門檻，它是拿人類作品互相比較當基準線：
+#   - 人類作品（古典弦樂四重奏，4 小節窗）平均 originality = 0.699，
+#     95% 信賴區間 [0.672, 0.725]，換成相似度約 0.30（區間上緣約 0.33）。
+#   - 論文中被點名「看起來在抄」的最差生成片段，originality 落在 0.429～0.488，
+#     也就是相似度約 0.51～0.57；嚴重照抄的例子相似度約 0.90。
+# 因此預設 warn_threshold = 0.5：明顯高於人類作品之間的正常相似度（約 0.30），
+# 且落在論文中開始出現「抄太多」的區間。這只是「相似度」提示，不代表任何法律判斷。
+warn_threshold = 0.5
+
+# 視窗長度與步進（秒）。論文用 8 拍與 16 拍、重疊 50%；
+# 本專案的旋律沒有可靠的拍點資訊，所以改用秒：8 秒約等於 120 BPM 下的 16 拍。
+window_sec = 8.0
+hop_sec = 4.0
+# 參考曲的視窗步進：越小越不會漏掉，但越慢。
+reference_hop_sec = 1.0
+# 時間差的量化格（秒）：時間差落在同一格就算對齊，用來吸收轉譜的時間誤差。
+time_grid_sec = 0.1
+# 視窗內少於這個音數就不比較（音太少時任何旋律都能「對上」，會誤報）。
+min_notes = 6
+
+[generation]
+# 生成設定的預設值（介面上可以再調整）
+length_sec = 20.0
+top_p = 0.95
+n_candidates = 3
+# 單一種子片段長度上限（秒）；所有種子加生成長度不能超過模型上限 100 秒
+max_seed_sec = 30.0
+# 旋律音域（MIDI 音高），生成時只保留這個範圍內的音
+min_pitch = 48
+max_pitch = 84
+
+[update]
+# GitHub repo 網址，例如 "https://github.com/your-name/melody-gen"
+# 留空表示不檢查更新。檢查更新只會查詢最新版本號，不會送出任何使用者資料。
+github_repo = ""
