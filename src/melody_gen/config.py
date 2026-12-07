@@ -27,7 +27,7 @@ class SimilarityConfig:
     window_sec: float = 8.0
     hop_sec: float = 4.0
     reference_hop_sec: float = 1.0
-    time_grid_sec: float = 0.1
+    time_grid_sec: float = 0.05
     min_notes: int = 6
 
 

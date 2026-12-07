@@ -14,8 +14,9 @@ Fingerprinting by Geometric Hashing", SN Computer Science 3:340 (2022)。
 - 時間用「秒」而非「拍」，視窗長度與步進見 config.toml。
 - 音高用 MIDI 音高（MNN）而非 morphetic pitch：轉譜結果沒有升降記號拼法。
   這會讓「大小調改寫」不被算成相同，相對論文較寬鬆。
-- 為了吸收轉譜的時間誤差，比較的是「時間差」落在同一個 time_grid_sec 格子裡。
-  同一格內每個音最多只配對一次，所以結果仍是「可對齊的音數」。
+- 為了吸收轉譜的時間誤差，比較的是「時間差」落在同一個或相鄰的 time_grid_sec 格子裡
+  （預設 0.05 秒，約容許 ±75 毫秒）。每個音在同一個平移下最多只配對一次，
+  所以結果仍是「可對齊的音數」。
 - 音數少於 min_notes 的視窗不比較（兩三個音在平移下幾乎一定對得上，會誤報）。
 
 這只是「相似度」數值，不代表任何法律上的判斷。
@@ -45,16 +46,23 @@ class SimilarityResult:
 
 
 def _match_count(
-    qt: np.ndarray, qp: np.ndarray, rt: np.ndarray, rp: np.ndarray, grid: float
+    qt: np.ndarray, qp: np.ndarray, rt: np.ndarray, rp: np.ndarray, grid: float, spread: int = 0
 ) -> int:
-    """max_t |(q+t) ∩ r|，時間差以 grid 量化；同一個平移下每個點最多配對一次。"""
+    """max_t |(q+t) ∩ r|：時間差以 grid 量化；同一個平移下每個點最多配對一次。
+
+    spread=1 時，時間差落在相鄰格的配對也算進同一個平移（容許約 ±1.5 格的時間誤差），
+    避免時間差剛好落在格子邊界兩側而被拆成兩個平移。
+    """
     if len(qt) == 0 or len(rt) == 0:
         return 0
-    dt = np.rint((rt[None, :] - qt[:, None]) / grid).astype(np.int64)
-    dp = (rp[None, :] - qp[:, None]).astype(np.int64)
-    key = (dt * 256 + (dp + 128)).ravel()  # dp ∈ [-127, 127]
+    dt = np.rint((rt[None, :] - qt[:, None]) / grid).astype(np.int64).ravel()
+    dp = (rp[None, :] - qp[:, None]).astype(np.int64).ravel() + 128  # dp ∈ [-127, 127]
     rows = np.repeat(np.arange(len(qt)), len(rt))
     cols = np.tile(np.arange(len(rt)), len(qt))
+    offsets = np.arange(-spread, spread + 1)
+    key = ((dt[None, :] + offsets[:, None]) * 256 + dp[None, :]).ravel()
+    rows = np.tile(rows, len(offsets))
+    cols = np.tile(cols, len(offsets))
     # 每個 key 下「不同的 q 點數」與「不同的 r 點數」取小者
     uq_key = np.unique(np.stack([key, rows]), axis=1)[0]
     ur_key = np.unique(np.stack([key, cols]), axis=1)[0]
@@ -114,7 +122,7 @@ def compare(
         best, best_g, best_r = 0.0, None, None
         for g_start, gt, gp in gen_windows:
             for r_start, rt, rp in ref_windows:
-                count = _match_count(gt, gp, rt, rp, cfg.time_grid_sec)
+                count = _match_count(gt, gp, rt, rp, cfg.time_grid_sec, spread=1)
                 score = count / max(len(gt), len(rt))
                 if score > best:
                     best, best_g, best_r = score, g_start, r_start

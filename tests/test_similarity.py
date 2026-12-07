@@ -84,3 +84,21 @@ def test_sparse_windows_do_not_trigger_trivial_matches():
 def test_empty_reference_gives_zero():
     [res] = compare(_melody(1), {"empty": []})
     assert res.score == 0.0
+
+
+@pytest.mark.parametrize("jitter", [0.03, 0.06])
+def test_copy_with_transcription_timing_jitter_is_still_high(jitter):
+    # 轉譜的起音時間常有數十毫秒誤差：照抄＋移調的版本仍應遠高於門檻
+    mel = _melody(4)
+    rng = random.Random(7)
+    jittered = []
+    for n in mel:
+        d = rng.uniform(-jitter, jitter)
+        jittered.append(Note(n.start + d, n.end + d, n.pitch + 2))
+    [res] = compare(jittered, {"orig": mel})
+    assert res.score > 0.85
+
+
+def test_unrelated_melodies_stay_low_across_seeds():
+    scores = [compare(_melody(s), {"o": _melody(s + 100, step=0.3)})[0].score for s in range(5)]
+    assert max(scores) < 0.45
