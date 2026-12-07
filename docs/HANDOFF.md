@@ -22,7 +22,7 @@
   - FluidSynth 的 `.exe` 轉檔
   - `start.bat` 的 WSL 資料夾檢查和錯誤訊息
 
-  **完整的 Windows 安裝流程還沒跑過**，這是接下來第一件事。
+  2026-12-08 已在原生 Windows 跑過安裝流程和大部分驗證（結果見第 3 節）；剩下需要本人操作選單畫面與瀏覽器的項目。
 
 ### GitHub
 
@@ -81,19 +81,22 @@ cd C:\melody-gen
 
 ## 3. Windows 首次驗證清單（依優先順序）
 
-這些都還沒在原生 Windows 上跑過。有問題請記到 issue 或這份文件。
+2026-12-08 在原生 Windows 11（`D:\workspace\music-generator`、RTX 5070、uv 0.13.4）驗證過一輪。打勾的項目是直接呼叫選單背後的函式驗證的，**沒有實際操作選單畫面和瀏覽器**；沒打勾的要本人動手。有問題請記到 issue 或這份文件。
 
 - [ ] `start.bat` 完整流程：沒有 `.venv` → `uv sync` → 主選單。中文能正常顯示，選單上下鍵可以操作。
-- [ ] 選單 **3**：`check_env.py` 抓得到顯示卡。
-- [ ] 選單 **4**：FluidSynth zip 下載、SHA-256 驗證、解壓都成功；最後「試轉 WAV」顯示 ✅。
-- [ ] 選單 **5**：YourMT3 環境建立成功（注意長路徑和下載逾時），「用測試音檔試跑」成功。
+  - 已驗證 `uv sync --frozen` 從零安裝成功；還沒雙擊 `start.bat` 看選單畫面。
+- [x] 選單 **3**：`check_env.py` 抓得到顯示卡（PyTorch `2.11.0+cu128`、compute capability 12.0、CUDA 運算正常）。
+- [x] 選單 **4**：FluidSynth zip 下載、SHA-256 驗證、解壓都成功；「試轉 WAV」顯示 ✅。
+- [x] 選單 **5**：YourMT3 環境建立成功（PyTorch `2.8.0+cu128`，抓得到 GPU），測試音檔轉譜成功（約 40 秒）。專案放在 `D:\workspace\music-generator` 時最長路徑 196 字元，沒有碰到 260 上限。
 - [ ] 選單 **1**：瀏覽器自動開啟 `http://127.0.0.1:7860`。
-  - [ ] 上傳 **真實的 mp3**，走完人聲分離和轉譜。第一次會下載 audio-separator 權重；ffmpeg 會從 imageio-ffmpeg 自動複製到 `tools\ffmpeg\`。
+  - 已驗證 `python -m melody_gen.app --port 7861` 約 4 秒後回應 HTTP 200；`--inbrowser` 和介面操作還沒試。
+  - [ ] 上傳 **真實的 mp3**，走完人聲分離和轉譜。
+    - 已用 Windows 語音引擎合成的說話聲（wav）跑通 `audio_to_melody_midi`：audio-separator 權重自動下載、ffmpeg 自動就位、分離走 CUDA、轉出 33 個音、第二次使用快取。真實歌曲的 mp3 還沒試。
   - [ ] 上傳 MIDI → 生成 → 試聽、下載 MIDI 和 WAV、鋼琴卷軸、相似度與 ⚠️ 都正常。
-  - [ ] 檔名是中文的歌曲也能處理。中間檔名已經改成純 ASCII，但原始上傳路徑還是中文。
-- [ ] `uv run pytest`：全部通過，包含 GPU 測試。
-- [ ] 選單 **2**：檢查更新。目前 repo 還沒有 release，所以應該安靜略過。
-- [ ] pre-commit：commit 一個 `.mp3` 應該被擋下，而且錯誤訊息是中文、沒有 traceback。
+  - [x] 檔名是中文的歌曲也能處理（`中文歌名 測試.wav`，含空格，經 `audio_to_melody_midi` 驗證；還沒經過介面上傳）。
+- [x] `uv run pytest`：165 個全部通過，包含 2 個 GPU 測試（AMT 模型自動下載）。`ruff check`、`ruff format --check` 也通過。
+- [x] 選單 **2**：檢查更新。repo 還沒有 release，`check_for_update` 安靜回傳 `None`。「更新」本身（git pull）沒有執行。
+- [x] pre-commit：commit 一個 `.mp3` 被擋下，錯誤訊息是中文、沒有 traceback。gitleaks 在 Windows 上不用自己裝 Go 也能編譯執行。
 
 如果遇到長路徑錯誤，可以開啟 Windows 的 LongPathsEnabled。這是系統設定，需要系統管理員權限，請自行判斷要不要開。
 
@@ -170,6 +173,8 @@ cd C:\melody-gen
 | `.venv\Lib` 刪不掉、環境被重建 | 從 Windows 對 WSL 資料夾執行了 uv。見 2.1 節。 |
 | pre-commit 擋下 commit：「files were modified by this hook」 | ruff format 自動改了檔案，重新 `git add` 後再 commit 即可。 |
 | 合成音檔轉譜時整段漏抓 | YourMT3+ 對純正弦波或鋸齒波的反應很差。測試用 GM 53「Voice Oohs」渲染的合成人聲比較好。 |
+| 合成音檔走完整流程時「轉譜結果沒有任何音符」 | 人聲分離模型會把 SoundFont 的「Voice Oohs」整段判成非人聲，`vocals.wav` 全是 0。上一列的做法只適用於直接呼叫 YourMT3；要測「分離 + 轉譜」請用真人聲音或語音引擎合成的聲音。 |
+| 下載小檔案時顯示「100%（0.0 / 0.0 MB）」 | 只是進度文字的顯示問題（例如音色庫的授權檔），檔案有正常下載。尚未修正。 |
 
 ---
 
