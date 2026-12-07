@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 setlocal
-cd /d "%~dp0"
+pushd "%~dp0"
 title melody-gen
 
 where uv >nul 2>nul
@@ -31,5 +31,6 @@ if errorlevel 1 (
 )
 
 uv run --frozen python scripts\menu.py
+popd
 endlocal
 pause
