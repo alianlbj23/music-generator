@@ -18,6 +18,7 @@ from pathlib import Path
 import gradio as gr
 
 from melody_gen.config import OUTPUTS_DIR, load_config
+from melody_gen.errors import InvalidInputError, UserFacingError
 from melody_gen.midi_utils import read_notes, to_monophonic, write_notes
 from melody_gen.similarity import SimilarityResult
 
@@ -42,21 +43,23 @@ class Song:
 
 
 def friendly_error(exc: BaseException) -> str:
-    """把例外轉成給使用者看的繁體中文白話訊息（不含 traceback）。"""
-    from melody_gen.render import AudioToolMissing
-    from melody_gen.transcribe import TranscriberMissing
+    """把例外轉成給使用者看的繁體中文白話訊息（不含 traceback 或英文技術細節）。
 
-    if isinstance(exc, AudioToolMissing | TranscriberMissing | ValueError):
+    只有專案自己丟出的 UserFacingError 會原樣顯示；函式庫（torch、numpy、transformers…）
+    的訊息是英文技術細節，一律換成中文說明，細節寫在 log。
+    """
+    if isinstance(exc, UserFacingError):
         return str(exc)
     if isinstance(exc, FileNotFoundError):
         return "找不到檔案，請重新上傳一次。"
     name = type(exc).__name__
     if "OutOfMemory" in name or "out of memory" in str(exc).lower():
         return "顯示卡記憶體不足。請縮短生成長度、減少候選數量，或關閉其他使用顯卡的程式後再試。"
-    if isinstance(exc, ConnectionError | TimeoutError) or "HTTPError" in name:
-        return "下載模型時網路連線失敗，請確認網路後再試一次（第一次使用需要下載模型）。"
-    if isinstance(exc, RuntimeError) and str(exc):
-        return f"{exc}。詳細記錄在 {LOG_PATH}"
+    if isinstance(exc, ConnectionError | TimeoutError | OSError) or "HTTPError" in name:
+        return (
+            "下載模型或讀寫檔案失敗。第一次使用需要網路下載模型，請確認網路連線和硬碟空間後再試一次。"
+            f"詳細記錄在 {LOG_PATH}"
+        )
     return f"發生未預期的錯誤，詳細記錄在 {LOG_PATH}，可以把這個檔案提供給開發者。"
 
 
@@ -86,7 +89,9 @@ def classify_upload(path: str) -> str:
         return "midi"
     if suffix in AUDIO_SUFFIXES:
         return "audio"
-    raise ValueError(f"不支援的檔案格式「{suffix}」：請上傳 mp3、wav、flac、m4a、ogg 或 MIDI")
+    raise InvalidInputError(
+        f"不支援的檔案格式「{suffix}」：請上傳 mp3、wav、flac、m4a、ogg 或 MIDI"
+    )
 
 
 def _session_dir() -> Path:
@@ -131,7 +136,7 @@ def process_uploads(files, progress=gr.Progress()):
             if kind == "midi":
                 notes = to_monophonic(read_notes(p))
                 if not notes:
-                    raise ValueError(f"「{name}」裡找不到任何音符")
+                    raise InvalidInputError(f"「{name}」裡找不到任何音符")
                 melody = write_notes(notes, work / f"{i}_{name}_melody.mid")
                 preview = _try_render(melody, work / f"{i}_{name}_preview.wav")
             else:
@@ -192,7 +197,7 @@ def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, *seed_rang
         for i, s in enumerate(songs):
             start, length = seed_ranges[2 * i], seed_ranges[2 * i + 1]
             if start is None or length is None:
-                raise ValueError(f"請填寫「{s.name}」的種子起點和長度")
+                raise InvalidInputError(f"請填寫「{s.name}」的種子起點和長度")
             seeds.append(load_seed(s.melody_midi, float(start), float(length), name=s.name))
 
         work = _session_dir()

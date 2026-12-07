@@ -8,6 +8,8 @@ from pathlib import Path
 
 import mido
 
+from melody_gen.errors import InvalidInputError
+
 DRUM_CHANNEL = 9
 _TICKS_PER_BEAT = 480
 _TEMPO = 500_000  # 120 BPM → 1 秒 = 960 ticks
@@ -28,7 +30,7 @@ def read_notes(path: str | Path) -> list[Note]:
         mid = mido.MidiFile(str(path))
         messages = list(mid)  # 迭代時 mido 會依 tempo 換算成秒
     except (OSError, EOFError, ValueError, KeyError, IndexError, TypeError) as exc:
-        raise ValueError(f"無法讀取 MIDI 檔：{Path(path).name}") from exc
+        raise InvalidInputError(f"無法讀取 MIDI 檔：{Path(path).name}") from exc
 
     now = 0.0
     sounding: dict[tuple[int, int], list[tuple[float, int]]] = {}

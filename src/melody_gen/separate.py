@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 
 from melody_gen.config import MODELS_DIR
+from melody_gen.errors import ProcessingError
 from melody_gen.ffmpeg import ensure_ffmpeg
 
 log = logging.getLogger(__name__)
@@ -61,4 +62,4 @@ def separate_vocals(audio_path: str | Path, out_dir: str | Path) -> Path:
         if p.is_file() and "vocals" in p.name.lower():
             return p
     log.error("audio-separator 輸出沒有人聲檔：%s", outputs)
-    raise RuntimeError("人聲分離失敗：沒有產生人聲音檔")
+    raise ProcessingError("人聲分離失敗：沒有產生人聲音檔")

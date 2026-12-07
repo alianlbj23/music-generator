@@ -1,6 +1,7 @@
 import pytest
 
 from melody_gen.app import build_ui, classify_upload, friendly_error, similarity_markdown
+from melody_gen.errors import InvalidInputError, ProcessingError
 from melody_gen.render import AudioToolMissing
 from melody_gen.similarity import SimilarityResult
 
@@ -43,8 +44,26 @@ def test_friendly_error_never_leaks_traceback():
     assert "app.log" in msg
 
 
-def test_friendly_error_passes_through_chinese_messages():
-    assert friendly_error(ValueError("種子長度必須大於 0")) == "種子長度必須大於 0"
+def test_friendly_error_passes_through_our_own_messages():
+    assert friendly_error(InvalidInputError("種子長度必須大於 0")) == "種子長度必須大於 0"
+    assert friendly_error(ProcessingError("轉譜失敗")) == "轉譜失敗"
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ValueError("operands could not be broadcast together with shapes (3,) (4,)"),
+        RuntimeError("CUDA error: device-side assert triggered"),
+    ],
+)
+def test_friendly_error_hides_raw_library_messages(exc):
+    msg = friendly_error(exc)
+    assert str(exc) not in msg
+    assert "app.log" in msg
+
+
+def test_friendly_error_oserror_from_model_download_hints_network():
+    assert "網路" in friendly_error(OSError("We couldn't connect to 'https://huggingface.co'"))
     assert "音訊工具" in friendly_error(AudioToolMissing("請安裝／修復音訊工具"))
 
 

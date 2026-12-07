@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 from melody_gen.config import SOUNDFONTS_DIR, TOOLS_DIR
+from melody_gen.errors import InvalidInputError, ProcessingError
 from melody_gen.midi_utils import read_notes, write_notes
 
 log = logging.getLogger(__name__)
@@ -25,7 +26,7 @@ SAMPLE_RATE = 44100
 RENDER_TIMEOUT_SEC = 120
 
 
-class AudioToolMissing(RuntimeError):
+class AudioToolMissing(ProcessingError):
     """FluidSynth 或 SoundFont 沒裝好。"""
 
 
@@ -79,7 +80,7 @@ def render_wav(
     if not midi_path.is_file():
         raise FileNotFoundError(f"找不到 MIDI 檔：{midi_path}")
     if not 0 <= program <= 127:
-        raise ValueError("音色編號必須介於 0～127")
+        raise InvalidInputError("音色編號必須介於 0～127")
     fluidsynth = find_fluidsynth()
     sf2 = soundfont or find_soundfont()
     wav_path.parent.mkdir(parents=True, exist_ok=True)
@@ -107,8 +108,8 @@ def render_wav(
                 env=_fluidsynth_env(fluidsynth),
             )
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError("FluidSynth 轉檔逾時") from exc
+            raise ProcessingError("FluidSynth 轉檔逾時") from exc
     if proc.returncode != 0 or not wav_path.is_file() or wav_path.stat().st_size <= 44:
         log.error("fluidsynth 失敗 rc=%s stderr=%s", proc.returncode, proc.stderr[-2000:])
-        raise RuntimeError(f"FluidSynth 轉檔失敗（代碼 {proc.returncode}）")
+        raise ProcessingError(f"FluidSynth 轉檔失敗（代碼 {proc.returncode}）")
     return wav_path

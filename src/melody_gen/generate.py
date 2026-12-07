@@ -32,6 +32,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from melody_gen.config import MODELS_DIR, load_config
+from melody_gen.errors import InvalidInputError
 from melody_gen.midi_utils import Note, clip_notes, read_notes, to_monophonic, write_notes
 
 log = logging.getLogger(__name__)
@@ -70,16 +71,16 @@ def load_seed(midi: str | Path, start_sec: float, length_sec: float, name: str =
     """從 MIDI 檔讀出 [start_sec, start_sec+length_sec) 的片段，整理成單旋律。"""
     max_seed = load_config().generation.max_seed_sec
     if not (isinstance(start_sec, int | float) and start_sec >= 0):
-        raise ValueError("種子起點必須是 0 或正數（秒）")
+        raise InvalidInputError("種子起點必須是 0 或正數（秒）")
     if not (isinstance(length_sec, int | float) and 0 < length_sec <= max_seed):
-        raise ValueError(f"種子長度必須大於 0 且不超過 {max_seed:g} 秒")
+        raise InvalidInputError(f"種子長度必須大於 0 且不超過 {max_seed:g} 秒")
     notes = to_monophonic(read_notes(midi))
     if not notes:
-        raise ValueError("這個 MIDI 裡找不到任何音符")
+        raise InvalidInputError("這個 MIDI 裡找不到任何音符")
     seg = clip_notes(notes, float(start_sec), float(start_sec) + float(length_sec))
     if not seg:
         last = max(n.end for n in notes)
-        raise ValueError(
+        raise InvalidInputError(
             f"在 {start_sec:g}～{start_sec + length_sec:g} 秒之間沒有音符（這首歌約 {last:.0f} 秒）"
         )
     return Seed(notes=seg, length_sec=float(length_sec), name=name or Path(midi).stem)
@@ -123,7 +124,7 @@ def events_to_notes(events: Sequence[int], instrument: int | None = None) -> lis
 def build_prompt(seeds: Sequence[Seed]) -> tuple[list[Note], float]:
     """把多個種子依序串接成一條時間軸，回傳（音符, prompt 結束秒數）。"""
     if not seeds:
-        raise ValueError("至少需要一個種子片段")
+        raise InvalidInputError("至少需要一個種子片段")
     out: list[Note] = []
     offset = 0.0
     for s in seeds:
@@ -198,15 +199,15 @@ def generate(
 
     gen_cfg = load_config().generation
     if not 0 < length_sec <= 60:
-        raise ValueError("生成長度必須介於 0 到 60 秒之間")
+        raise InvalidInputError("生成長度必須介於 0 到 60 秒之間")
     if not 0 < top_p <= 1:
-        raise ValueError("創意程度（top_p）必須介於 0 和 1 之間")
+        raise InvalidInputError("創意程度（top_p）必須介於 0 和 1 之間")
     if not 1 <= n_candidates <= 10:
-        raise ValueError("候選數量必須介於 1 到 10")
+        raise InvalidInputError("候選數量必須介於 1 到 10")
 
     prompt_notes, start = build_prompt(seeds)
     if start + length_sec > MAX_TOTAL_SEC:
-        raise ValueError(
+        raise InvalidInputError(
             f"種子總長 {start:.0f} 秒加上生成長度 {length_sec:.0f} 秒超過模型上限 "
             f"{MAX_TOTAL_SEC:.0f} 秒，請縮短種子或生成長度"
         )

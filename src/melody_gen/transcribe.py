@@ -17,6 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from melody_gen.config import CACHE_DIR, EXTERNAL_DIR
+from melody_gen.errors import InvalidInputError, ProcessingError
 from melody_gen.midi_utils import read_notes, to_monophonic, write_notes
 from melody_gen.separate import separate_vocals
 
@@ -31,7 +32,7 @@ AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg"}
 Progress = Callable[[float, str], None]
 
 
-class TranscriberMissing(RuntimeError):
+class TranscriberMissing(ProcessingError):
     """轉譜工具（YourMT3+）沒有安裝。"""
 
 
@@ -85,11 +86,11 @@ def run_yourmt3(audio: Path, out_midi: Path) -> Path:
             env=env,
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError("轉譜逾時（超過 30 分鐘），歌曲可能太長") from exc
+        raise ProcessingError("轉譜逾時（超過 30 分鐘），歌曲可能太長") from exc
     if proc.returncode != 0 or not out_midi.is_file():
         tail = "\n".join(proc.stderr.strip().splitlines()[-20:])
         log.error("YourMT3 失敗 rc=%s\n%s", proc.returncode, tail)
-        raise RuntimeError(f"轉譜失敗（代碼 {proc.returncode}）")
+        raise ProcessingError(f"轉譜失敗（代碼 {proc.returncode}）")
     return out_midi
 
 
@@ -99,7 +100,9 @@ def audio_to_melody_midi(audio_path: str | Path, progress: Progress | None = Non
     if not audio.is_file():
         raise FileNotFoundError(f"找不到音檔：{audio.name}")
     if audio.suffix.lower() not in AUDIO_SUFFIXES:
-        raise ValueError(f"不支援的音檔格式：{audio.suffix}（支援 mp3、wav、flac、m4a、ogg）")
+        raise InvalidInputError(
+            f"不支援的音檔格式：{audio.suffix}（支援 mp3、wav、flac、m4a、ogg）"
+        )
 
     def report(frac: float, msg: str) -> None:
         if progress:
@@ -125,7 +128,7 @@ def audio_to_melody_midi(audio_path: str | Path, progress: Progress | None = Non
     report(0.95, "整理成單旋律…")
     notes = to_monophonic(read_notes(raw))
     if not notes:
-        raise RuntimeError("轉譜結果沒有任何音符，這首歌可能沒有明顯的人聲旋律")
+        raise ProcessingError("轉譜結果沒有任何音符，這首歌可能沒有明顯的人聲旋律")
     write_notes(notes, melody)
     report(1.0, "轉譜完成")
     return melody

@@ -7,6 +7,8 @@ from dataclasses import dataclass, fields
 from functools import lru_cache
 from pathlib import Path
 
+from melody_gen.errors import InvalidInputError
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = PROJECT_ROOT / "config.toml"
 # 使用者自己的設定（不進 git，選單更新時不會被覆蓋，也不會擋住更新）
@@ -56,7 +58,7 @@ def _build(cls, raw: object, section: str):
     if raw is None:
         return cls()
     if not isinstance(raw, dict):
-        raise ValueError(f"config.toml 的 [{section}] 格式不正確")
+        raise InvalidInputError(f"config.toml 的 [{section}] 格式不正確")
     kwargs = {}
     for f in fields(cls):
         if f.name not in raw:
@@ -66,7 +68,7 @@ def _build(cls, raw: object, section: str):
         if expected is float and isinstance(value, int) and not isinstance(value, bool):
             value = float(value)
         if not isinstance(value, expected) or isinstance(value, bool):
-            raise ValueError(
+            raise InvalidInputError(
                 f"config.toml 的 [{section}] {f.name} 應該是 {expected.__name__}，現在是 {value!r}"
             )
         kwargs[f.name] = value
@@ -81,14 +83,14 @@ def parse_config(data: dict) -> Config:
     )
     s = cfg.similarity
     if not 0.0 < s.warn_threshold <= 1.0:
-        raise ValueError("config.toml 的 warn_threshold 必須介於 0 和 1 之間")
+        raise InvalidInputError("config.toml 的 warn_threshold 必須介於 0 和 1 之間")
     if s.window_sec <= 0 or s.hop_sec <= 0 or s.reference_hop_sec <= 0 or s.time_grid_sec <= 0:
-        raise ValueError("config.toml 的視窗長度、步進與時間格都必須大於 0")
+        raise InvalidInputError("config.toml 的視窗長度、步進與時間格都必須大於 0")
     if s.min_notes < 2:
-        raise ValueError("config.toml 的 min_notes 至少要 2")
+        raise InvalidInputError("config.toml 的 min_notes 至少要 2")
     g = cfg.generation
     if not 0 <= g.min_pitch < g.max_pitch <= 127:
-        raise ValueError("config.toml 的 min_pitch / max_pitch 必須在 0～127 且 min < max")
+        raise InvalidInputError("config.toml 的 min_pitch / max_pitch 必須在 0～127 且 min < max")
     return cfg
 
 
@@ -99,7 +101,7 @@ def _read_toml(path: Path) -> dict:
         try:
             return tomllib.load(fh)
         except tomllib.TOMLDecodeError as exc:
-            raise ValueError(f"{path.name} 格式錯誤：{exc}") from exc
+            raise InvalidInputError(f"{path.name} 格式錯誤：{exc}") from exc
 
 
 @lru_cache(maxsize=1)

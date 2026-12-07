@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from melody_gen.config import TOOLS_DIR
+from melody_gen.errors import ProcessingError
 
 log = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ def ensure_ffmpeg() -> Path:
         try:
             import imageio_ffmpeg
         except ImportError as exc:
-            raise RuntimeError("找不到 ffmpeg，請重新執行 start.bat 安裝相依套件") from exc
+            raise ProcessingError("找不到 ffmpeg，請重新執行 start.bat 安裝相依套件") from exc
         src = Path(imageio_ffmpeg.get_ffmpeg_exe())
         FFMPEG_DIR.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, exe)
