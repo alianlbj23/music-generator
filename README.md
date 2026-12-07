@@ -154,6 +154,7 @@ uv run pre-commit install                  # 安裝 git hooks（pre-commit + com
 ```
 
 - **commit 訊息**：使用 Conventional Commits（`feat:`、`fix:`、`chore:`、`docs:`…）。格式不對時，hook 會用繁體中文提示正確寫法。
+- **release-please 與 uv.lock**：發版時 release-please 只會改 `pyproject.toml` 的版本號，`uv.lock` 裡本專案的版本不會跟著改。選單與 CI 都用 `--frozen`，不受影響；但開發者在本機直接執行 `uv run` 或 `uv sync`（沒加 `--frozen`）時，uv 會把 `uv.lock` 改掉，記得一起 commit。
 - **pre-commit 會擋下**：音檔、MIDI、權重、音色庫、`.env`，以及 gitleaks 偵測到的金鑰。
 
 ## 設定自動發版（release-please）
