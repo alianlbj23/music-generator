@@ -103,3 +103,18 @@ def test_commit_msg_main_reads_file(tmp_path):
     assert commit_msg.main([str(f)]) == 1
     f.write_text("fix: good", encoding="utf-8")
     assert commit_msg.main([str(f)]) == 0
+
+
+def test_hooks_do_not_crash_on_non_utf8_console(monkeypatch, tmp_path):
+    # Windows 中文版的管線預設編碼是 cp950，印不出 ❌ 這類字元
+    import io
+    import sys
+
+    for mod, args in [(forbidden, ["bad.mp3"]), (commit_msg, None)]:
+        stream = io.TextIOWrapper(io.BytesIO(), encoding="cp950")
+        monkeypatch.setattr(sys, "stdout", stream)
+        if args is None:
+            f = tmp_path / "msg"
+            f.write_text("壞訊息", encoding="utf-8")
+            args = [str(f)]
+        assert mod.main(args) == 1

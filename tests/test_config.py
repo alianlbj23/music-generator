@@ -52,3 +52,20 @@ def test_local_config_is_optional(tmp_path):
     base.write_text("[generation]\nn_candidates = 4\n", encoding="utf-8")
     cfg = load_config.__wrapped__(base, tmp_path / "missing.toml")
     assert cfg.generation.n_candidates == 4
+
+
+@pytest.mark.parametrize(
+    "gen",
+    [
+        {"n_candidates": 0},
+        {"n_candidates": 6},
+        {"length_sec": 0.0},
+        {"length_sec": 120.0},
+        {"top_p": 0.5},
+        {"top_p": 1.5},
+        {"max_seed_sec": 0.0},
+    ],
+)
+def test_generation_config_ranges_are_validated(gen):
+    with pytest.raises(ValueError, match="config.toml"):
+        parse_config({"generation": gen})

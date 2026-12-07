@@ -89,6 +89,14 @@ def parse_config(data: dict) -> Config:
     if s.min_notes < 2:
         raise InvalidInputError("config.toml 的 min_notes 至少要 2")
     g = cfg.generation
+    if not 5 <= g.length_sec <= 60:
+        raise InvalidInputError("config.toml 的 length_sec 必須介於 5 到 60 秒")
+    if not 0.8 <= g.top_p <= 1.0:
+        raise InvalidInputError("config.toml 的 top_p 必須介於 0.8 到 1.0")
+    if not 1 <= g.n_candidates <= 5:
+        raise InvalidInputError("config.toml 的 n_candidates 必須介於 1 到 5")
+    if not 0 < g.max_seed_sec <= 60:
+        raise InvalidInputError("config.toml 的 max_seed_sec 必須大於 0 且不超過 60 秒")
     if not 0 <= g.min_pitch < g.max_pitch <= 127:
         raise InvalidInputError("config.toml 的 min_pitch / max_pitch 必須在 0～127 且 min < max")
     return cfg

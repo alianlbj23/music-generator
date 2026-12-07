@@ -91,3 +91,12 @@ def test_fetch_request_sends_no_user_data(monkeypatch):
     assert captured["data"] is None
     assert captured["timeout"] <= 10
     assert set(k.lower() for k in captured["headers"]) <= {"accept", "user-agent"}
+
+
+def test_check_for_update_silent_on_incomplete_http_read():
+    import http.client
+
+    def broken(owner, repo):
+        raise http.client.IncompleteRead(b"partial")
+
+    assert updater.check_for_update("https://github.com/a/b", "0.1.0", fetch=broken) is None

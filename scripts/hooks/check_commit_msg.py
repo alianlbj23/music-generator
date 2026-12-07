@@ -52,6 +52,9 @@ def validate(message: str) -> str | None:
 
 
 def main(argv: list[str]) -> int:
+    # Windows 中文版的管線編碼是 cp950，印 ❌ 會出錯；統一用 UTF-8 輸出
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if len(argv) != 1:
         print("用法：check_commit_msg.py <commit 訊息檔>")
         return 2

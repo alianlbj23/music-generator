@@ -29,7 +29,15 @@ def read_notes(path: str | Path) -> list[Note]:
     try:
         mid = mido.MidiFile(str(path))
         messages = list(mid)  # 迭代時 mido 會依 tempo 換算成秒
-    except (OSError, EOFError, ValueError, KeyError, IndexError, TypeError) as exc:
+    except (
+        OSError,
+        EOFError,
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        mido.KeySignatureError,
+    ) as exc:
         raise InvalidInputError(f"無法讀取 MIDI 檔：{Path(path).name}") from exc
 
     now = 0.0

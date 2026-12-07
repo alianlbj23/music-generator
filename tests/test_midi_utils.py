@@ -68,3 +68,18 @@ def test_read_notes_rejects_non_midi_file(tmp_path: Path):
     path.write_bytes(b"not a midi file")
     with pytest.raises(ValueError):
         read_notes(path)
+
+
+def test_read_notes_bad_key_signature_is_friendly_error(tmp_path: Path):
+    # 真實世界常見：key_signature 的 sf 超出範圍，mido 會丟 KeySignatureError
+    track = (
+        b"\x00\xff\x59\x02\x09\x00"  # key signature sf=9（不合法）
+        b"\x00\x90\x3c\x40\x83\x60\x80\x3c\x00"  # C4 note on/off
+        b"\x00\xff\x2f\x00"
+    )
+    data = b"MThd" + (6).to_bytes(4, "big") + b"\x00\x00\x00\x01\x01\xe0"
+    data += b"MTrk" + len(track).to_bytes(4, "big") + track
+    path = tmp_path / "badkey.mid"
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="無法讀取"):
+        read_notes(path)

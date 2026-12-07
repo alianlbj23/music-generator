@@ -328,7 +328,7 @@ print("PROBE " + json.dumps(info))
 def _probe_env() -> dict:
     py = yourmt3_python()
     proc = subprocess.run(
-        [str(py), "-I", "-c", _PROBE_CODE],
+        [str(py), "-I", "-X", "utf8", "-c", _PROBE_CODE],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=PROBE_TIMEOUT, env=_child_env(), cwd=tempfile.gettempdir(),
     )  # fmt: skip
@@ -627,7 +627,7 @@ def transcribe(
     if not is_installed():
         raise SetupError("YourMT3+ 尚未安裝完成，請先執行「安裝／重新安裝 YourMT3+」")
     cmd = [
-        str(yourmt3_python()), "-I", str(runner_path()),
+        str(yourmt3_python()), "-I", "-X", "utf8", str(runner_path()),
         "--input", str(input_audio), "--output", str(output_mid),
         "--device", device, "--home", str(yourmt3_home()), "--weights-dir", str(weights_dir()),
     ]  # fmt: skip
@@ -707,7 +707,7 @@ def make_test_wav(dest: Path) -> Path:
     """在 YourMT3 環境裡合成 12 秒的測試旋律（C 大調音階上下行）。"""
     dest.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        [str(yourmt3_python()), "-I", "-c", _TEST_WAV_CODE, str(dest)],
+        [str(yourmt3_python()), "-I", "-X", "utf8", "-c", _TEST_WAV_CODE, str(dest)],
         check=True, capture_output=True, text=True, timeout=PROBE_TIMEOUT, env=_child_env(),
         cwd=tempfile.gettempdir(),
     )  # fmt: skip
@@ -717,7 +717,7 @@ def make_test_wav(dest: Path) -> Path:
 def list_midi_notes(mid: Path) -> list[tuple[float, float, int, int]]:
     """用 YourMT3 環境的 mido 讀出 (onset, offset, pitch, channel)。"""
     proc = subprocess.run(
-        [str(yourmt3_python()), "-I", "-c", _LIST_NOTES_CODE, str(mid)],
+        [str(yourmt3_python()), "-I", "-X", "utf8", "-c", _LIST_NOTES_CODE, str(mid)],
         check=True, capture_output=True, text=True, timeout=PROBE_TIMEOUT, env=_child_env(),
         cwd=tempfile.gettempdir(),
     )  # fmt: skip

@@ -43,6 +43,9 @@ def _git_ls_files() -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    # Windows 中文版的管線編碼是 cp950，印 ❌ 會出錯；統一用 UTF-8 輸出
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     files = _git_ls_files() if argv == ["--all"] else argv
     bad = [f for f in files if is_forbidden(f)]
     if not bad:

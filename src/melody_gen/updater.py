@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
@@ -72,7 +73,13 @@ def check_for_update(
         return None
     try:
         latest = fetch(*parsed)
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        TimeoutError,
+        OSError,
+        ValueError,
+    ) as exc:
         # 依需求安靜略過，只記在 debug log
         log.debug("檢查更新失敗：%s", exc)
         return None
@@ -80,7 +87,15 @@ def check_for_update(
 
 
 def _run(cmd: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(
+        cmd,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
 
 
 def update_project(root: Path) -> tuple[bool, str]:
