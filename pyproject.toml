@@ -20,6 +20,8 @@ dependencies = [
     "audio-separator[cpu]==0.49.1",
     "questionary==2.1.1",
     "soundfile==0.14.0",
+    # audio-separator 需要 ffmpeg；用 imageio-ffmpeg 內附的靜態執行檔，免手動安裝
+    "imageio-ffmpeg==0.8.2",
 ]
 
 [dependency-groups]

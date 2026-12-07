@@ -1,0 +1,131 @@
+"""歌曲音檔 → 單旋律 MIDI：人聲分離（RoFormer）→ 轉譜（YourMT3+）→ 單旋律整理。
+
+YourMT3 是 GPL-3.0，所以主程式「不 import」它：它裝在 external/yourmt3/ 自己的 uv 環境，
+這裡只用 subprocess 呼叫 external/yourmt3/yourmt3_runner.py。
+
+中間檔放在 outputs/cache/<檔案雜湊>/，同一首歌（內容相同）不會重複處理。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+from melody_gen.config import CACHE_DIR, EXTERNAL_DIR
+from melody_gen.midi_utils import read_notes, to_monophonic, write_notes
+from melody_gen.separate import separate_vocals
+
+log = logging.getLogger(__name__)
+
+# 處理流程改版時調高，讓舊快取失效
+PIPELINE_VERSION = "1"
+YOURMT3_HOME = EXTERNAL_DIR / "yourmt3"
+TRANSCRIBE_TIMEOUT_SEC = 30 * 60
+AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg"}
+
+Progress = Callable[[float, str], None]
+
+
+class TranscriberMissing(RuntimeError):
+    """轉譜工具（YourMT3+）沒有安裝。"""
+
+
+def file_hash(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:20]
+
+
+def cache_dir_for(audio: Path) -> Path:
+    return CACHE_DIR / f"{file_hash(audio)}-v{PIPELINE_VERSION}"
+
+
+def yourmt3_python() -> Path:
+    venv = YOURMT3_HOME / ".venv"
+    return venv / "Scripts" / "python.exe" if sys.platform == "win32" else venv / "bin" / "python"
+
+
+def yourmt3_runner() -> Path:
+    return YOURMT3_HOME / "yourmt3_runner.py"
+
+
+def is_transcriber_installed() -> bool:
+    return yourmt3_python().is_file() and yourmt3_runner().is_file()
+
+
+def run_yourmt3(audio: Path, out_midi: Path) -> Path:
+    """以 subprocess 呼叫 YourMT3+ 轉譜（不 import GPL 程式碼）。"""
+    if not is_transcriber_installed():
+        raise TranscriberMissing(
+            "轉譜工具 YourMT3+ 還沒安裝。請在選單選「5. 安裝／修復轉譜工具」。"
+        )
+    out_midi.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(yourmt3_python()), str(yourmt3_runner()),
+        "--input", str(audio), "--output", str(out_midi),
+    ]  # fmt: skip
+    env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONPATH")}
+    env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=YOURMT3_HOME,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=TRANSCRIBE_TIMEOUT_SEC,
+            env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("轉譜逾時（超過 30 分鐘），歌曲可能太長") from exc
+    if proc.returncode != 0 or not out_midi.is_file():
+        tail = "\n".join(proc.stderr.strip().splitlines()[-20:])
+        log.error("YourMT3 失敗 rc=%s\n%s", proc.returncode, tail)
+        raise RuntimeError(f"轉譜失敗（代碼 {proc.returncode}）")
+    return out_midi
+
+
+def audio_to_melody_midi(audio_path: str | Path, progress: Progress | None = None) -> Path:
+    """mp3/wav 等音檔 → 單旋律 MIDI 路徑（有快取）。"""
+    audio = Path(audio_path)
+    if not audio.is_file():
+        raise FileNotFoundError(f"找不到音檔：{audio.name}")
+    if audio.suffix.lower() not in AUDIO_SUFFIXES:
+        raise ValueError(f"不支援的音檔格式：{audio.suffix}（支援 mp3、wav、flac、m4a、ogg）")
+
+    def report(frac: float, msg: str) -> None:
+        if progress:
+            progress(frac, msg)
+
+    work = cache_dir_for(audio)
+    melody = work / "melody.mid"
+    if melody.is_file():
+        report(1.0, "使用快取的轉譜結果")
+        return melody
+
+    work.mkdir(parents=True, exist_ok=True)
+    vocals = work / "vocals.wav"
+    if not vocals.is_file():
+        report(0.05, "分離人聲中…")
+        produced = separate_vocals(audio, work)
+        if produced != vocals:
+            produced.replace(vocals)
+    raw = work / "transcribed.mid"
+    if not raw.is_file():
+        report(0.45, "轉譜中（YourMT3+）…")
+        run_yourmt3(vocals, raw)
+    report(0.95, "整理成單旋律…")
+    notes = to_monophonic(read_notes(raw))
+    if not notes:
+        raise RuntimeError("轉譜結果沒有任何音符，這首歌可能沒有明顯的人聲旋律")
+    write_notes(notes, melody)
+    report(1.0, "轉譜完成")
+    return melody
