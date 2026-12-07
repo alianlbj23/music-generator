@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from melody_gen.app import build_ui, classify_upload, friendly_error, similarity_markdown
@@ -77,3 +79,76 @@ def test_friendly_error_cuda_oom():
 def test_build_ui_constructs():
     demo = build_ui()
     assert demo is not None
+
+
+# ---------------------------------------------------------------- 事件處理的輸出數量與順序
+
+from melody_gen import app as app_mod  # noqa: E402
+from melody_gen.generate import GeneratedMelody  # noqa: E402
+from melody_gen.midi_utils import Note  # noqa: E402
+from melody_gen.samples import write_sample  # noqa: E402
+
+
+def _no_progress(*args, **kwargs):
+    return None
+
+
+def test_progress_is_injected_by_gradio_for_both_handlers():
+    from gradio.helpers import special_args
+
+    assert special_args(app_mod.process_uploads)[1] is not None
+    assert special_args(app_mod.run_generation)[1] is not None  # track_tqdm 才會生效
+
+
+def test_process_uploads_midi_returns_all_row_updates(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "OUTPUTS_DIR", tmp_path)
+    monkeypatch.setattr(app_mod, "_try_render", lambda midi, wav: None)
+    a = write_sample("ode_to_joy", tmp_path / "快樂頌.mid")
+    b = write_sample("twinkle", tmp_path / "sub" / "快樂頌.mid")  # 同名檔案
+    songs, *rows = app_mod.process_uploads([str(a), str(b)], progress=_no_progress)
+    assert len(rows) == app_mod.MAX_SONGS * 5
+    assert len({s.name for s in songs}) == 2  # 同名歌曲不能合併成一首
+    assert all(Path(s.melody_midi).name.isascii() for s in songs)  # 傳給 FluidSynth 的檔名用 ASCII
+
+
+def test_default_seed_lengths_fit_model_limit_with_max_songs(tmp_path, monkeypatch):
+    from melody_gen.generate import MAX_TOTAL_SEC, SEED_GAP_SEC
+
+    monkeypatch.setattr(app_mod, "OUTPUTS_DIR", tmp_path)
+    monkeypatch.setattr(app_mod, "_try_render", lambda midi, wav: None)
+    files = [
+        str(write_sample("ode_to_joy", tmp_path / f"s{i}.mid")) for i in range(app_mod.MAX_SONGS)
+    ]
+    songs, *rows = app_mod.process_uploads(files, progress=_no_progress)
+    lengths = [rows[i * 5 + 4].value for i in range(app_mod.MAX_SONGS)]
+    default_gen = app_mod.load_config().generation.length_sec
+    total = sum(lengths) + SEED_GAP_SEC * len(lengths) + default_gen
+    assert total <= MAX_TOTAL_SEC
+
+
+def test_run_generation_output_wiring(tmp_path, monkeypatch):
+    import melody_gen.generate as gen_mod
+
+    monkeypatch.setattr(app_mod, "OUTPUTS_DIR", tmp_path)
+    monkeypatch.setattr(app_mod, "_try_render", lambda midi, wav: None)
+    midi = write_sample("twinkle", tmp_path / "t.mid")
+    song = app_mod.Song("小星星", str(midi), None, 24.0)
+
+    def fake_generate(seeds, length_sec, top_p, seed, n_candidates, out_dir, progress):
+        notes = [Note(i * 0.5, i * 0.5 + 0.4, 60 + i % 5) for i in range(20)]
+        out = []
+        for i in range(n_candidates):
+            p = out_dir / f"candidate_{i + 1}.mid"
+            gen_mod.write_notes(notes, p)
+            out.append(GeneratedMelody(notes if i == 0 else [], p if i == 0 else None))
+        return out
+
+    monkeypatch.setattr(gen_mod, "generate", fake_generate)
+    result = app_mod.run_generation([song], 10, 0.95, 2, 7, _no_progress, 0, 8)
+    assert len(result) == 1 + app_mod.MAX_CANDIDATES * 6
+    assert "7" in result[0]
+    first = result[1:7]
+    assert first[2].endswith("candidate_1.mid")  # 下載 MIDI
+    assert first[4].endswith(".png")  # 鋼琴卷軸
+    assert "小星星" in first[5]  # 相似度表格
+    assert "沒有生成出音符" in result[7 + 5]  # 第 2 個候選是空的

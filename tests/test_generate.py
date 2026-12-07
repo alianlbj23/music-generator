@@ -89,3 +89,77 @@ def test_generate_real_model_produces_monophonic_midi(ode_midi, tmp_path):
         assert all(48 <= n.pitch <= 84 for n in r.notes)
         assert max(n.end for n in r.notes) <= 8.0 + 1e-6
     assert MAX_TOTAL_SEC < 100
+
+
+# ---------------------------------------------------------------- 不需要 GPU 的生成邏輯測試
+
+
+def _fake_model():
+    from types import SimpleNamespace
+
+    from anticipation.vocab import VOCAB_SIZE
+
+    return SimpleNamespace(device="cpu", config=SimpleNamespace(vocab_size=VOCAB_SIZE))
+
+
+def test_generate_keeps_only_newly_generated_notes(monkeypatch, tmp_path):
+    import anticipation.sample
+
+    seed = Seed([Note(0, 0.5, 60), Note(0.5, 1.0, 62)], 2.0)
+    start = 2.5  # 種子 2 秒 + 0.5 秒間隔
+
+    def fake_amt(model, start_time, end_time, inputs=None, controls=None, top_p=1.0, **kw):
+        assert start_time == pytest.approx(start)
+        new = [Note(start + 0.0, start + 0.4, 70), Note(start + 1.0, start + 1.5, 72)]
+        other_instrument = notes_to_events([Note(start + 0.5, start + 0.9, 40)], instrument=33)
+        return list(inputs) + notes_to_events(new) + other_instrument
+
+    monkeypatch.setattr(anticipation.sample, "generate", fake_amt)
+    [res] = generate([seed], length_sec=4, n_candidates=1, model=_fake_model(), out_dir=tmp_path)
+    assert [(n.start, n.pitch) for n in res.notes] == [(0.0, 70), (1.0, 72)]
+    assert res.midi_path is not None and res.midi_path.exists()
+
+
+def test_generate_retries_when_nothing_generated(monkeypatch):
+    import anticipation.sample
+
+    calls = []
+
+    def fake_amt(model, start_time, end_time, inputs=None, **kw):
+        calls.append(1)
+        if len(calls) < 2:
+            return list(inputs)  # 第一次什麼都沒生成
+        return list(inputs) + notes_to_events([Note(start_time + 0.1, start_time + 0.5, 65)])
+
+    monkeypatch.setattr(anticipation.sample, "generate", fake_amt)
+    [res] = generate(
+        [Seed([Note(0, 1, 60)], 1.0)], length_sec=3, n_candidates=1, model=_fake_model()
+    )
+    assert len(calls) == 2
+    assert [n.pitch for n in res.notes] == [65]
+
+
+def test_melody_mask_allows_only_one_instrument_in_range():
+    import torch
+    from anticipation.vocab import NOTE_OFFSET, TIME_OFFSET, VOCAB_SIZE
+
+    from melody_gen.generate import _MelodyOnlyModel
+
+    class Zero:
+        device = "cpu"
+        config = _fake_model().config
+
+        def __call__(self, ids):
+            from types import SimpleNamespace
+
+            return SimpleNamespace(logits=torch.zeros(1, ids.shape[1], VOCAB_SIZE))
+
+    masked = _MelodyOnlyModel(Zero(), instrument=0, min_pitch=48, max_pitch=84)
+    logits = masked(torch.zeros(1, 3, dtype=torch.long)).logits[0, -1]
+    assert logits[NOTE_OFFSET + 60] == 0  # 鋼琴 C4
+    assert logits[NOTE_OFFSET + 48] == 0 and logits[NOTE_OFFSET + 84] == 0
+    assert logits[NOTE_OFFSET + 47] == -float("inf")  # 音域外
+    assert logits[NOTE_OFFSET + 85] == -float("inf")
+    assert logits[NOTE_OFFSET + 33 * 128 + 60] == -float("inf")  # 其他樂器
+    assert logits[NOTE_OFFSET + 128 * 128 + 36] == -float("inf")  # 鼓
+    assert logits[TIME_OFFSET + 10] == 0  # 時間 token 不受影響

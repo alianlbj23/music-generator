@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import random
 import time
 import uuid
@@ -128,7 +129,7 @@ def process_uploads(files, progress=gr.Progress()):
     songs: list[Song] = []
     try:
         for i, p in enumerate(paths):
-            name = Path(p).stem
+            name = unique_name(Path(p).stem, {x.name for x in songs})
             base = i / len(paths)
             span = 1 / len(paths)
             progress(base, desc=f"處理「{name}」")
@@ -137,8 +138,9 @@ def process_uploads(files, progress=gr.Progress()):
                 notes = to_monophonic(read_notes(p))
                 if not notes:
                     raise InvalidInputError(f"「{name}」裡找不到任何音符")
-                melody = write_notes(notes, work / f"{i}_{name}_melody.mid")
-                preview = _try_render(melody, work / f"{i}_{name}_preview.wav")
+                # 檔名只用 ASCII，避免外部工具（FluidSynth）不支援中文路徑
+                melody = write_notes(notes, work / f"{i}_melody.mid")
+                preview = _try_render(melody, work / f"{i}_preview.wav")
             else:
                 from melody_gen.transcribe import audio_to_melody_midi
 
@@ -156,13 +158,33 @@ def process_uploads(files, progress=gr.Progress()):
     return songs, *_song_row_updates(songs)
 
 
+def default_seed_length(n_songs: int, gen_length: float, max_seed: float) -> float:
+    """預設種子長度：最多 10 秒，且所有種子加上預設生成長度不超過模型上限。"""
+    from melody_gen.generate import MAX_TOTAL_SEC, SEED_GAP_SEC
+
+    budget = MAX_TOTAL_SEC - gen_length - SEED_GAP_SEC * n_songs
+    per_song = math.floor(budget / max(n_songs, 1) * 2) / 2  # 取到 0.5 秒
+    return max(1.0, min(10.0, max_seed, per_song))
+
+
+def unique_name(name: str, taken: set[str]) -> str:
+    """同名歌曲加上（2）、（3）…，避免相似度表格把兩首歌合併。"""
+    if name not in taken:
+        return name
+    k = 2
+    while f"{name}（{k}）" in taken:
+        k += 1
+    return f"{name}（{k}）"
+
+
 def _song_row_updates(songs: list[Song]):
     gen_cfg = load_config().generation
+    default_len = default_seed_length(len(songs), gen_cfg.length_sec, gen_cfg.max_seed_sec)
     updates = []
     for i in range(MAX_SONGS):
         if i < len(songs):
             s = songs[i]
-            length = min(10.0, gen_cfg.max_seed_sec, round(s.duration, 1))
+            length = min(default_len, round(s.duration, 1))
             updates += [
                 gr.Group(visible=True),
                 gr.Markdown(f"**🎵 {s.name}**　（旋律約 {s.duration:.0f} 秒）"),
@@ -182,7 +204,8 @@ def _song_row_updates(songs: list[Song]):
     return updates
 
 
-def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, *seed_ranges, progress=gr.Progress(track_tqdm=True)):  # fmt: skip
+# progress 必須放在 *seed_ranges 前面（位置參數），Gradio 才會注入進度條並追蹤 AMT 的 tqdm
+def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress=gr.Progress(track_tqdm=True), *seed_ranges):  # fmt: skip
     from melody_gen.generate import generate, load_seed
     from melody_gen.pianoroll import plot_pianoroll
     from melody_gen.similarity import compare
