@@ -1,0 +1,21 @@
+name: release-please
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: googleapis/release-please-action@v5
+        with:
+          # 必須用 PAT：預設 GITHUB_TOKEN 開出來的發版 PR 不會觸發 CI。
+          # 設定方式見 README 的「設定自動發版」。
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          release-type: python

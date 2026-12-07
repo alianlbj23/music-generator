@@ -1,0 +1,71 @@
+import pytest
+
+from melody_gen.config import CONFIG_PATH, load_config, parse_config
+
+
+def test_project_config_file_loads():
+    load_config.cache_clear()
+    cfg = load_config(CONFIG_PATH)
+    assert 0 < cfg.similarity.warn_threshold <= 1
+    assert cfg.update.github_repo == ""  # 預設留空
+
+
+def test_defaults_when_sections_missing():
+    cfg = parse_config({})
+    assert cfg.similarity.warn_threshold == 0.5
+    assert cfg.generation.n_candidates == 3
+
+
+def test_int_is_accepted_for_float():
+    assert parse_config({"similarity": {"window_sec": 8}}).similarity.window_sec == 8.0
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"similarity": {"warn_threshold": "high"}},
+        {"similarity": {"warn_threshold": 1.5}},
+        {"similarity": {"window_sec": 0}},
+        {"similarity": {"min_notes": 1}},
+        {"generation": {"min_pitch": 90, "max_pitch": 60}},
+        {"update": {"github_repo": 123}},
+        {"similarity": "oops"},
+    ],
+)
+def test_invalid_config_raises_chinese_error(data):
+    with pytest.raises(ValueError, match="config.toml"):
+        parse_config(data)
+
+
+def test_local_config_overrides_project_config(tmp_path):
+    base = tmp_path / "config.toml"
+    local = tmp_path / "config.local.toml"
+    base.write_text("[similarity]\nwarn_threshold = 0.5\nwindow_sec = 8.0\n", encoding="utf-8")
+    local.write_text("[similarity]\nwarn_threshold = 0.6\n", encoding="utf-8")
+    cfg = load_config.__wrapped__(base, local)
+    assert cfg.similarity.warn_threshold == 0.6
+    assert cfg.similarity.window_sec == 8.0  # 沒覆寫的欄位沿用 config.toml
+
+
+def test_local_config_is_optional(tmp_path):
+    base = tmp_path / "config.toml"
+    base.write_text("[generation]\nn_candidates = 4\n", encoding="utf-8")
+    cfg = load_config.__wrapped__(base, tmp_path / "missing.toml")
+    assert cfg.generation.n_candidates == 4
+
+
+@pytest.mark.parametrize(
+    "gen",
+    [
+        {"n_candidates": 0},
+        {"n_candidates": 6},
+        {"length_sec": 0.0},
+        {"length_sec": 120.0},
+        {"top_p": 0.5},
+        {"top_p": 1.5},
+        {"max_seed_sec": 0.0},
+    ],
+)
+def test_generation_config_ranges_are_validated(gen):
+    with pytest.raises(ValueError, match="config.toml"):
+        parse_config({"generation": gen})

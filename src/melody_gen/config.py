@@ -1,0 +1,124 @@
+"""讀取 config.toml 與專案路徑。"""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, fields
+from functools import lru_cache
+from pathlib import Path
+
+from melody_gen.errors import InvalidInputError
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CONFIG_PATH = PROJECT_ROOT / "config.toml"
+# 使用者自己的設定（不進 git，選單更新時不會被覆蓋，也不會擋住更新）
+LOCAL_CONFIG_PATH = PROJECT_ROOT / "config.local.toml"
+MODELS_DIR = PROJECT_ROOT / "models"
+OUTPUTS_DIR = PROJECT_ROOT / "outputs"
+CACHE_DIR = OUTPUTS_DIR / "cache"
+SOUNDFONTS_DIR = PROJECT_ROOT / "soundfonts"
+TOOLS_DIR = PROJECT_ROOT / "tools"
+EXTERNAL_DIR = PROJECT_ROOT / "external"
+
+
+@dataclass(frozen=True)
+class SimilarityConfig:
+    warn_threshold: float = 0.5
+    window_sec: float = 8.0
+    hop_sec: float = 4.0
+    reference_hop_sec: float = 1.0
+    time_grid_sec: float = 0.05
+    min_notes: int = 6
+
+
+@dataclass(frozen=True)
+class GenerationConfig:
+    length_sec: float = 20.0
+    top_p: float = 0.95
+    n_candidates: int = 3
+    max_seed_sec: float = 30.0
+    min_pitch: int = 48
+    max_pitch: int = 84
+
+
+@dataclass(frozen=True)
+class UpdateConfig:
+    github_repo: str = ""
+
+
+@dataclass(frozen=True)
+class Config:
+    similarity: SimilarityConfig
+    generation: GenerationConfig
+    update: UpdateConfig
+
+
+def _build(cls, raw: object, section: str):
+    """依 dataclass 欄位型別驗證並建立設定；型別錯誤時丟出 ValueError（中文說明）。"""
+    if raw is None:
+        return cls()
+    if not isinstance(raw, dict):
+        raise InvalidInputError(f"config.toml 的 [{section}] 格式不正確")
+    kwargs = {}
+    for f in fields(cls):
+        if f.name not in raw:
+            continue
+        value = raw[f.name]
+        expected = type(f.default)
+        if expected is float and isinstance(value, int) and not isinstance(value, bool):
+            value = float(value)
+        if not isinstance(value, expected) or isinstance(value, bool):
+            raise InvalidInputError(
+                f"config.toml 的 [{section}] {f.name} 應該是 {expected.__name__}，現在是 {value!r}"
+            )
+        kwargs[f.name] = value
+    return cls(**kwargs)
+
+
+def parse_config(data: dict) -> Config:
+    cfg = Config(
+        similarity=_build(SimilarityConfig, data.get("similarity"), "similarity"),
+        generation=_build(GenerationConfig, data.get("generation"), "generation"),
+        update=_build(UpdateConfig, data.get("update"), "update"),
+    )
+    s = cfg.similarity
+    if not 0.0 < s.warn_threshold <= 1.0:
+        raise InvalidInputError("config.toml 的 warn_threshold 必須介於 0 和 1 之間")
+    if s.window_sec <= 0 or s.hop_sec <= 0 or s.reference_hop_sec <= 0 or s.time_grid_sec <= 0:
+        raise InvalidInputError("config.toml 的視窗長度、步進與時間格都必須大於 0")
+    if s.min_notes < 2:
+        raise InvalidInputError("config.toml 的 min_notes 至少要 2")
+    g = cfg.generation
+    if not 5 <= g.length_sec <= 60:
+        raise InvalidInputError("config.toml 的 length_sec 必須介於 5 到 60 秒")
+    if not 0.8 <= g.top_p <= 1.0:
+        raise InvalidInputError("config.toml 的 top_p 必須介於 0.8 到 1.0")
+    if not 1 <= g.n_candidates <= 5:
+        raise InvalidInputError("config.toml 的 n_candidates 必須介於 1 到 5")
+    if not 0 < g.max_seed_sec <= 60:
+        raise InvalidInputError("config.toml 的 max_seed_sec 必須大於 0 且不超過 60 秒")
+    if not 0 <= g.min_pitch < g.max_pitch <= 127:
+        raise InvalidInputError("config.toml 的 min_pitch / max_pitch 必須在 0～127 且 min < max")
+    return cfg
+
+
+def _read_toml(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    with path.open("rb") as fh:
+        try:
+            return tomllib.load(fh)
+        except tomllib.TOMLDecodeError as exc:
+            raise InvalidInputError(f"{path.name} 格式錯誤：{exc}") from exc
+
+
+@lru_cache(maxsize=1)
+def load_config(path: Path = CONFIG_PATH, local_path: Path = LOCAL_CONFIG_PATH) -> Config:
+    """讀 config.toml，再用 config.local.toml 逐欄覆寫；檔案不存在時使用預設值。"""
+    data = _read_toml(path)
+    for section, values in _read_toml(local_path).items():
+        if isinstance(values, dict) and isinstance(data.get(section), dict):
+            data[section] = {**data[section], **values}
+        else:
+            data[section] = values
+    return parse_config(data)

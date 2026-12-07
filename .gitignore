@@ -1,0 +1,44 @@
+# 音檔／MIDI（使用者資料，絕不進 git）
+*.mp3
+*.wav
+*.flac
+*.m4a
+*.ogg
+*.mid
+*.midi
+
+# 模型權重
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.ckpt
+*.onnx
+
+# 使用者自己的設定
+config.local.toml
+
+# 機密
+.env
+.env.*
+
+# 資料與產出、外部工具
+data/
+outputs/
+models/
+soundfonts/
+external/
+tools/
+
+# Python / uv
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# 編輯器
+.vscode/

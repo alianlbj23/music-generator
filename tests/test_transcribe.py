@@ -1,0 +1,124 @@
+from pathlib import Path
+
+import pytest
+
+from melody_gen import transcribe
+from melody_gen.midi_utils import Note, read_notes, write_notes
+
+
+@pytest.fixture
+def fake_pipeline(tmp_path, monkeypatch):
+    calls = {"separate": 0, "yourmt3": 0}
+
+    def fake_separate(audio, out_dir):
+        calls["separate"] += 1
+        p = Path(out_dir) / "vocals.wav"
+        p.write_bytes(b"RIFF")
+        return p
+
+    def fake_yourmt3(audio, out_midi):
+        calls["yourmt3"] += 1
+        # 有和弦的轉譜結果 → 應該被整理成單旋律
+        write_notes([Note(0, 1, 60), Note(0, 1, 67), Note(1, 2, 62)], out_midi)
+        return out_midi
+
+    monkeypatch.setattr(transcribe, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(transcribe, "separate_vocals", fake_separate)
+    monkeypatch.setattr(transcribe, "run_yourmt3", fake_yourmt3)
+    return calls
+
+
+def _song(tmp_path: Path, content: bytes = b"fake mp3 bytes") -> Path:
+    p = tmp_path / "song.mp3"
+    p.write_bytes(content)
+    return p
+
+
+def test_audio_to_melody_is_monophonic(tmp_path, fake_pipeline):
+    midi = transcribe.audio_to_melody_midi(_song(tmp_path))
+    assert [n.pitch for n in read_notes(midi)] == [67, 62]
+    assert midi.parent.parent == tmp_path / "cache"
+
+
+def test_same_file_uses_cache(tmp_path, fake_pipeline):
+    song = _song(tmp_path)
+    first = transcribe.audio_to_melody_midi(song)
+    messages = []
+    second = transcribe.audio_to_melody_midi(song, progress=lambda f, m: messages.append(m))
+    assert first == second
+    assert fake_pipeline == {"separate": 1, "yourmt3": 1}
+    assert any("快取" in m for m in messages)
+
+
+def test_different_content_is_processed_again(tmp_path, fake_pipeline):
+    a = transcribe.audio_to_melody_midi(_song(tmp_path, b"a"))
+    b = transcribe.audio_to_melody_midi(_song(tmp_path, b"b"))
+    assert a != b
+    assert fake_pipeline["yourmt3"] == 2
+
+
+def test_unsupported_suffix(tmp_path):
+    p = tmp_path / "x.txt"
+    p.write_text("hi")
+    with pytest.raises(ValueError, match="不支援"):
+        transcribe.audio_to_melody_midi(p)
+
+
+def test_missing_file(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        transcribe.audio_to_melody_midi(tmp_path / "nope.mp3")
+
+
+def test_run_yourmt3_missing_install_explains(tmp_path, monkeypatch):
+    monkeypatch.setattr(transcribe, "YOURMT3_HOME", tmp_path / "nothing")
+    with pytest.raises(transcribe.TranscriberMissing, match="安裝／修復轉譜工具"):
+        transcribe.run_yourmt3(tmp_path / "v.wav", tmp_path / "o.mid")
+
+
+def _fake_installed(monkeypatch, tmp_path, returncode, stderr="", write_output=False):
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        if write_output:
+            write_notes([Note(0, 1, 60)], Path(cmd[cmd.index("--output") + 1]))
+        return transcribe.subprocess.CompletedProcess(cmd, returncode, "", stderr)
+
+    monkeypatch.setattr(transcribe, "is_transcriber_installed", lambda: True)
+    monkeypatch.setattr(transcribe, "YOURMT3_HOME", tmp_path)
+    monkeypatch.setattr(transcribe.subprocess, "run", fake_run)
+    return captured
+
+
+def test_run_yourmt3_forces_utf8_io(tmp_path, monkeypatch):
+    captured = _fake_installed(monkeypatch, tmp_path, 0, write_output=True)
+    transcribe.run_yourmt3(tmp_path / "v.wav", tmp_path / "o.mid")
+    cmd = captured["cmd"]
+    assert cmd[1:4] == ["-I", "-X", "utf8"]
+
+
+def test_run_yourmt3_incomplete_install_tells_user_what_to_do(tmp_path, monkeypatch):
+    _fake_installed(monkeypatch, tmp_path, 3, stderr="ERROR: checkpoint not found")
+    with pytest.raises(transcribe.ProcessingError, match="安裝／修復轉譜工具"):
+        transcribe.run_yourmt3(tmp_path / "v.wav", tmp_path / "o.mid")
+
+
+def test_interrupted_separation_is_not_reused_from_cache(tmp_path, monkeypatch):
+    calls = {"n": 0}
+
+    def flaky_separate(audio, out_dir):
+        calls["n"] += 1
+        p = Path(out_dir) / "vocals.wav"
+        p.write_bytes(b"partial")
+        if calls["n"] == 1:
+            raise KeyboardInterrupt  # 模擬使用者中途關掉
+        return p
+
+    monkeypatch.setattr(transcribe, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(transcribe, "separate_vocals", flaky_separate)
+    monkeypatch.setattr(transcribe, "run_yourmt3", lambda a, o: write_notes([Note(0, 1, 60)], o))
+    song = _song(tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        transcribe.audio_to_melody_midi(song)
+    transcribe.audio_to_melody_midi(song)
+    assert calls["n"] == 2  # 第二次要重新分離，不能用半成品

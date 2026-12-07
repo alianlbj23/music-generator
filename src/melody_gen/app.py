@@ -1,0 +1,400 @@
+"""旋律生成器的 Gradio 介面。
+
+啟動：uv run python -m melody_gen.app [--inbrowser]（只綁 127.0.0.1）
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import math
+import random
+import time
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+import gradio as gr
+
+from melody_gen.config import OUTPUTS_DIR, load_config
+from melody_gen.errors import InvalidInputError, UserFacingError
+from melody_gen.midi_utils import read_notes, to_monophonic, write_notes
+from melody_gen.similarity import SimilarityResult
+
+log = logging.getLogger("melody_gen.app")
+
+MAX_SONGS = 8
+MAX_CANDIDATES = 5
+MIDI_SUFFIXES = {".mid", ".midi"}
+AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg"}
+LOG_PATH = OUTPUTS_DIR / "logs" / "app.log"
+
+
+@dataclass
+class Song:
+    name: str
+    melody_midi: str  # 單旋律 MIDI
+    preview: str | None  # 試聽音檔
+    duration: float
+
+
+# ---------------------------------------------------------------- 可測試的小工具
+
+
+def friendly_error(exc: BaseException) -> str:
+    """把例外轉成給使用者看的繁體中文白話訊息（不含 traceback 或英文技術細節）。
+
+    只有專案自己丟出的 UserFacingError 會原樣顯示；函式庫（torch、numpy、transformers…）
+    的訊息是英文技術細節，一律換成中文說明，細節寫在 log。
+    """
+    if isinstance(exc, UserFacingError):
+        return str(exc)
+    if isinstance(exc, FileNotFoundError):
+        return "找不到檔案，請重新上傳一次。"
+    name = type(exc).__name__
+    if "OutOfMemory" in name or "out of memory" in str(exc).lower():
+        return "顯示卡記憶體不足。請縮短生成長度、減少候選數量，或關閉其他使用顯卡的程式後再試。"
+    if isinstance(exc, ConnectionError | TimeoutError | OSError) or "HTTPError" in name:
+        return (
+            "下載模型或讀寫檔案失敗。第一次使用需要網路下載模型，請確認網路連線和硬碟空間後再試一次。"
+            f"詳細記錄在 {LOG_PATH}"
+        )
+    return f"發生未預期的錯誤，詳細記錄在 {LOG_PATH}，可以把這個檔案提供給開發者。"
+
+
+def similarity_markdown(results: Sequence[SimilarityResult], threshold: float) -> str:
+    """相似度表格；超過門檻顯示 ⚠️。"""
+    if not results:
+        return "（沒有參考曲可比較）"
+    lines = ["| 參考曲 | 相似度 | 最相似片段 |", "|---|---|---|"]
+    for r in results:
+        warn = " ⚠️" if r.score >= threshold else ""
+        if r.generated_start_sec is None:
+            where = "（音符太少，無法比較）"
+        else:
+            g, ref = r.generated_start_sec, r.reference_start_sec or 0.0
+            where = f"生成 {g:.0f}–{g + r.window_sec:.0f} 秒 ↔ 原曲 {ref:.0f}–{ref + r.window_sec:.0f} 秒"
+        lines.append(f"| {r.name} | {r.score:.2f}{warn} | {where} |")
+    lines.append(
+        f"\n相似度 0～1，越高越像；≥ {threshold:.2f} 顯示 ⚠️。"
+        "這只是旋律相似度的參考數值，不代表任何法律判斷。"
+    )
+    return "\n".join(lines)
+
+
+def classify_upload(path: str) -> str:
+    suffix = Path(path).suffix.lower()
+    if suffix in MIDI_SUFFIXES:
+        return "midi"
+    if suffix in AUDIO_SUFFIXES:
+        return "audio"
+    raise InvalidInputError(
+        f"不支援的檔案格式「{suffix}」：請上傳 mp3、wav、flac、m4a、ogg 或 MIDI"
+    )
+
+
+def _session_dir() -> Path:
+    d = OUTPUTS_DIR / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _try_render(midi: Path, wav: Path) -> str | None:
+    from melody_gen.render import AudioToolMissing, render_wav
+
+    try:
+        return str(render_wav(midi, wav))
+    except AudioToolMissing as exc:
+        gr.Warning(str(exc))
+    except (RuntimeError, OSError) as exc:
+        log.exception("WAV 轉檔失敗")
+        gr.Warning(f"WAV 轉檔失敗：{exc}")
+    return None
+
+
+# ---------------------------------------------------------------- 事件處理
+
+
+def process_uploads(files, progress=gr.Progress()):
+    """上傳後：MIDI 直接整理成單旋律；音檔做人聲分離＋轉譜（有快取）。"""
+    if not files:
+        return [], *_song_row_updates([])
+    paths = [f if isinstance(f, str) else f.name for f in files]
+    if len(paths) > MAX_SONGS:
+        gr.Warning(f"最多一次處理 {MAX_SONGS} 首，只會使用前 {MAX_SONGS} 首。")
+        paths = paths[:MAX_SONGS]
+    work = _session_dir()
+    songs: list[Song] = []
+    try:
+        for i, p in enumerate(paths):
+            name = unique_name(Path(p).stem, {x.name for x in songs})
+            base = i / len(paths)
+            span = 1 / len(paths)
+            progress(base, desc=f"處理「{name}」")
+            kind = classify_upload(p)
+            if kind == "midi":
+                notes = to_monophonic(read_notes(p))
+                if not notes:
+                    raise InvalidInputError(f"「{name}」裡找不到任何音符")
+                # 檔名只用 ASCII，避免外部工具（FluidSynth）不支援中文路徑
+                melody = write_notes(notes, work / f"{i}_melody.mid")
+                preview = _try_render(melody, work / f"{i}_preview.wav")
+            else:
+                from melody_gen.transcribe import audio_to_melody_midi
+
+                def sub(frac: float, msg: str, base=base, span=span, name=name) -> None:
+                    progress(base + span * frac, desc=f"「{name}」{msg}")
+
+                melody = audio_to_melody_midi(p, progress=sub)
+                notes = read_notes(melody)
+                preview = p
+            songs.append(Song(name, str(melody), preview, max(n.end for n in notes)))
+    except Exception as exc:  # noqa: BLE001 - 轉成中文訊息顯示給使用者
+        log.exception("處理上傳檔案失敗")
+        raise gr.Error(friendly_error(exc)) from exc
+    progress(1.0, desc="完成")
+    return songs, *_song_row_updates(songs)
+
+
+def default_seed_length(n_songs: int, gen_length: float, max_seed: float) -> float:
+    """預設種子長度：最多 10 秒，且所有種子加上預設生成長度不超過模型上限。"""
+    from melody_gen.generate import MAX_TOTAL_SEC, SEED_GAP_SEC
+
+    budget = MAX_TOTAL_SEC - gen_length - SEED_GAP_SEC * n_songs
+    per_song = math.floor(budget / max(n_songs, 1) * 2) / 2  # 取到 0.5 秒
+    return max(1.0, min(10.0, max_seed, per_song))
+
+
+def unique_name(name: str, taken: set[str]) -> str:
+    """同名歌曲加上（2）、（3）…，避免相似度表格把兩首歌合併。"""
+    if name not in taken:
+        return name
+    k = 2
+    while f"{name}（{k}）" in taken:
+        k += 1
+    return f"{name}（{k}）"
+
+
+def _song_row_updates(songs: list[Song]):
+    gen_cfg = load_config().generation
+    default_len = default_seed_length(len(songs), gen_cfg.length_sec, gen_cfg.max_seed_sec)
+    updates = []
+    for i in range(MAX_SONGS):
+        if i < len(songs):
+            s = songs[i]
+            length = min(default_len, round(s.duration, 1))
+            updates += [
+                gr.Group(visible=True),
+                gr.Markdown(f"**🎵 {s.name}**　（旋律約 {s.duration:.0f} 秒）"),
+                gr.Audio(value=s.preview),
+                # 不設 maximum：超出範圍由 load_seed 給中文說明（Gradio 內建訊息是英文）
+                gr.Number(value=0),
+                gr.Number(value=length),
+            ]
+        else:
+            updates += [
+                gr.Group(visible=False),
+                gr.Markdown(""),
+                gr.Audio(value=None),
+                gr.Number(value=0),
+                gr.Number(value=10),
+            ]
+    return updates
+
+
+# progress 必須放在 *seed_ranges 前面（位置參數），Gradio 才會注入進度條並追蹤 AMT 的 tqdm
+def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress=gr.Progress(track_tqdm=True), *seed_ranges):  # fmt: skip
+    from melody_gen.generate import generate, load_seed
+    from melody_gen.pianoroll import plot_pianoroll
+    from melody_gen.similarity import compare
+
+    if not songs:
+        raise gr.Error("請先上傳至少一首歌（mp3 或 MIDI），等它處理完成後再按生成。")
+    cfg = load_config()
+    try:
+        n_candidates = int(n_candidates)
+        seed_value = int(rand_seed) if rand_seed else random.randint(1, 1_000_000)
+        seeds = []
+        for i, s in enumerate(songs):
+            start, length = seed_ranges[2 * i], seed_ranges[2 * i + 1]
+            if start is None or length is None:
+                raise InvalidInputError(f"請填寫「{s.name}」的種子起點和長度")
+            seeds.append(load_seed(s.melody_midi, float(start), float(length), name=s.name))
+
+        work = _session_dir()
+        progress(0.02, desc="載入模型（第一次會下載，請稍候）")
+
+        def gen_progress(frac: float, msg: str) -> None:
+            progress(0.05 + 0.75 * frac, desc=msg)
+
+        results = generate(
+            seeds,
+            length_sec=float(length_sec),
+            top_p=float(top_p),
+            seed=seed_value,
+            n_candidates=n_candidates,
+            out_dir=work,
+            progress=gen_progress,
+        )
+        references = {s.name: to_monophonic(read_notes(s.melody_midi)) for s in songs}
+        outputs = []
+        for i in range(MAX_CANDIDATES):
+            if i >= len(results):
+                outputs += [gr.Group(visible=False), None, None, None, None, ""]
+                continue
+            r = results[i]
+            progress(0.8 + 0.2 * i / len(results), desc=f"試聽檔與相似度：候選 {i + 1}")
+            if not r.notes or r.midi_path is None:
+                outputs += [gr.Group(visible=True), None, None, None, None, "這個候選沒有生成出音符，請再試一次。"]  # fmt: skip
+                continue
+            wav = _try_render(r.midi_path, r.midi_path.with_suffix(".wav"))
+            sims = compare(r.notes, references, cfg.similarity)
+            top = max(sims, key=lambda x: x.score, default=None)
+            highlight = None
+            if top and top.generated_start_sec is not None:
+                highlight = (top.generated_start_sec, top.generated_start_sec + top.window_sec)
+            roll = plot_pianoroll(
+                r.notes, r.midi_path.with_suffix(".png"), title=f"Candidate {i + 1}",
+                highlight=highlight,
+            )  # fmt: skip
+            outputs += [
+                gr.Group(visible=True),
+                wav,
+                str(r.midi_path),
+                wav,
+                str(roll),
+                similarity_markdown(sims, cfg.similarity.warn_threshold),
+            ]
+        progress(1.0, desc="完成")
+        log.info("生成完成：%s（seed=%s）", work, seed_value)
+        return [f"亂數種子：{seed_value}（填入「進階設定」可重現同樣結果）", *outputs]
+    except gr.Error:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 轉成中文訊息顯示給使用者
+        log.exception("生成失敗")
+        raise gr.Error(friendly_error(exc)) from exc
+
+
+# ---------------------------------------------------------------- 版面
+
+
+def build_ui() -> gr.Blocks:
+    gen_cfg = load_config().generation
+    with gr.Blocks(title="旋律生成器 melody-gen") as demo:
+        gr.Markdown(
+            "# 🎵 旋律生成器\n"
+            "上傳幾首喜歡的歌，選出每首歌的種子片段，AI 會生成一段**全新的單旋律**，"
+            "並列出它和每首原曲的相似度，方便你避開太像的結果。"
+        )
+        songs_state = gr.State([])
+
+        with gr.Group():
+            gr.Markdown("### ① 上傳歌曲")
+            uploads = gr.File(
+                label="拖放或點選檔案（可多選）：mp3、wav、flac、m4a、ogg、MIDI",
+                file_count="multiple",
+                file_types=sorted(MIDI_SUFFIXES | AUDIO_SUFFIXES),
+                height=140,
+            )
+            gr.Markdown(
+                "<small>mp3 等音檔會先分離人聲再轉成旋律，每首約需 1～3 分鐘；"
+                "同一首歌第二次上傳會直接使用快取。</small>"
+            )
+
+        gr.Markdown("### ② 選擇每首歌的種子片段")
+        song_rows = []
+        for i in range(MAX_SONGS):
+            with gr.Group(visible=False) as row_group:
+                with gr.Row(equal_height=True):
+                    with gr.Column(scale=3, min_width=260):
+                        title = gr.Markdown("")
+                        audio = gr.Audio(label="試聽", interactive=False, show_label=False)
+                    with gr.Column(scale=2, min_width=200):
+                        start = gr.Number(label="種子起點（秒）", value=0, key=f"s{i}")
+                        length = gr.Number(
+                            label=f"種子長度（秒，最多 {gen_cfg.max_seed_sec:g}）",
+                            value=10,
+                            key=f"l{i}",
+                        )
+            song_rows.append((row_group, title, audio, start, length))
+
+        with gr.Group():
+            gr.Markdown("### ③ 生成設定")
+            with gr.Row():
+                length_sec = gr.Slider(
+                    5, 60, value=gen_cfg.length_sec, step=1, label="生成長度（秒）"
+                )
+                top_p = gr.Slider(
+                    0.80, 1.0, value=gen_cfg.top_p, step=0.01,
+                    label="創意程度：保守 ←→ 大膽",
+                    info="數值越大越有變化，越小越穩定保守",
+                )  # fmt: skip
+                n_cand = gr.Slider(
+                    1, MAX_CANDIDATES, value=gen_cfg.n_candidates, step=1, label="候選數量"
+                )
+            with gr.Accordion("進階設定", open=False):
+                rand_seed = gr.Number(
+                    label="亂數種子（0 = 每次隨機；填固定數字可重現結果）", value=0, precision=0
+                )
+        gen_btn = gr.Button("✨ 生成旋律", variant="primary", size="lg")
+        seed_info = gr.Markdown("")
+
+        gr.Markdown("### ④ 結果")
+        cand_outputs = []
+        for i in range(MAX_CANDIDATES):
+            with gr.Group(visible=False) as cg:
+                gr.Markdown(f"#### 候選 {i + 1}")
+                with gr.Row():
+                    with gr.Column(scale=3):
+                        c_roll = gr.Image(label="鋼琴卷軸（黃色底 = 最相似片段）", type="filepath", interactive=False)  # fmt: skip
+                        c_audio = gr.Audio(label="試聽", interactive=False)
+                    with gr.Column(scale=2):
+                        c_sim = gr.Markdown("")
+                        c_midi = gr.DownloadButton("⬇️ 下載 MIDI")
+                        c_wav = gr.DownloadButton("⬇️ 下載 WAV")
+            cand_outputs += [cg, c_audio, c_midi, c_wav, c_roll, c_sim]
+
+        row_outputs = [c for row in song_rows for c in row]
+        uploads.change(
+            process_uploads, inputs=uploads, outputs=[songs_state, *row_outputs],
+            show_progress="full",
+        )  # fmt: skip
+        seed_inputs = [c for row in song_rows for c in row[3:]]
+        gen_btn.click(
+            run_generation,
+            inputs=[songs_state, length_sec, top_p, n_cand, rand_seed, *seed_inputs],
+            outputs=[seed_info, *cand_outputs],
+        )
+    return demo
+
+
+def _setup_logging() -> None:
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(LOG_PATH, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="旋律生成器介面")
+    parser.add_argument("--inbrowser", action="store_true", help="啟動後自動開瀏覽器")
+    parser.add_argument("--port", type=int, default=None)
+    args = parser.parse_args(argv)
+    _setup_logging()
+    demo = build_ui()
+    demo.queue(default_concurrency_limit=1).launch(
+        server_name="127.0.0.1",  # 只綁本機
+        server_port=args.port,
+        inbrowser=args.inbrowser,
+        theme=gr.themes.Soft(primary_hue="orange", secondary_hue="amber"),
+        allowed_paths=[str(OUTPUTS_DIR)],
+        show_error=True,
+    )
+
+
+if __name__ == "__main__":
+    main()
