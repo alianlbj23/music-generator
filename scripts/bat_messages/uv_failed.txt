@@ -1,0 +1,1 @@
+[melody-gen] uv 安裝失敗，請參考 README 的「安裝」一節手動安裝 uv。

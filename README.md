@@ -35,7 +35,12 @@
 
 ## 安裝與使用（從雙擊 start.bat 開始）
 
-1. **下載專案**：用 Git 下載（`git clone`）。也可以在 GitHub 頁面按「Code → Download ZIP」，但這樣之後就不能用選單自動更新。
+1. **下載專案**：用 Git 下載到**本機硬碟的短路徑**，例如：
+   ```
+   git clone https://github.com/alianlbj23/music-generator.git C:\melody-gen
+   ```
+   - 也可以在 GitHub 頁面按「Code → Download ZIP」，但這樣之後就不能用選單自動更新。
+   - 不要放在網路磁碟、雲端同步資料夾（OneDrive 等）或 WSL 資料夾。從 WSL 資料夾執行 `start.bat` 時，它會直接停下並說明原因，因為 Windows 和 WSL 會搶同一個 Python 環境而互相弄壞。
 2. **雙擊 `start.bat`**：
    - 如果電腦沒有 [uv](https://docs.astral.sh/uv/)，它會用官方安裝程式自動安裝。
    - 接著自動安裝所有 Python 套件。第一次大約需要 5～15 分鐘，要下載約 3 GB。
@@ -140,7 +145,7 @@ warn_threshold = 0.6
 - **生成可能和種子非常像**：尤其是簡單、重複性高的旋律。這正是相似度欄位的用途，看到 ⚠️ 請換一個候選。
 - 一次最多處理 8 首歌、5 個候選。
 - 單旋律整理採「同時間只留最高音」，遇到和聲或第二聲部時，可能會選到非主旋律的音。
-- 開發和自動測試都在 Linux（WSL2）上進行。Windows 版 FluidSynth 有實際跑過轉檔，但 `start.bat` 與轉譜工具在原生 Windows 上的完整安裝流程**尚未實測**。
+- 開發和自動測試都在 Linux（WSL2）上進行。Windows 版 FluidSynth 有實際跑過轉檔；`start.bat` 的 WSL 資料夾檢查與錯誤訊息有在 Windows 上實測，但完整安裝流程（含轉譜工具）**尚未在原生 Windows 上實測**。
 - 路徑很長時，Windows 可能遇到 260 字元路徑上限。建議把專案放在短路徑，例如 `C:\melody-gen`。
 
 ## 開發者
