@@ -51,4 +51,4 @@ max_pitch = 84
 [update]
 # GitHub repo 網址，例如 "https://github.com/your-name/melody-gen"
 # 留空表示不檢查更新。檢查更新只會查詢最新版本號，不會送出任何使用者資料。
-github_repo = ""
+github_repo = "https://github.com/alianlbj23/music-generator"
