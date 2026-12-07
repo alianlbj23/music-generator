@@ -1,0 +1,65 @@
+[project]
+name = "melody-gen"
+version = "0.1.0"
+description = "旋律生成器：從喜歡的歌的種子片段生成全新的單旋律，並顯示與原曲的相似度"
+readme = "README.md"
+# AMT 上游 requirements.txt 釘的 transformers 4.29.2 / matplotlib 3.7.1 只到 3.11 有 wheel，
+# 因此選 3.11 以保留回退到上游版本的空間。
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "anticipation",
+    "torch==2.11.0",
+    "transformers==5.26.0",
+    "mido==1.3.3",
+    "numpy==2.4.6",
+    "matplotlib==3.11.2",
+    "tqdm==4.70.1",
+    "gradio==6.33.0",
+    "audio-separator[cpu]==0.49.1",
+    "questionary==2.1.1",
+    "soundfile==0.14.0",
+]
+
+[dependency-groups]
+dev = [
+    "ruff==0.17.6",
+    "pytest==9.2.0",
+    "pre-commit==4.7.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+# 下載 PyTorch 用 CUDA 12.8 官方 index（RTX 50 系列需要 CUDA 12.8 以上）
+[tool.uv]
+# 只支援 Windows 與 Linux x86_64（NVIDIA 顯卡）
+environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128" }]
+anticipation = { git = "https://github.com/jthickstun/anticipation", rev = "af37397922665a0fb8d474d7988b0f3755a38d45" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["external", "models", "outputs", "tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "BLE"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: 需要下載模型或耗時的測試（CI 跳過）",
+    "gpu: 需要 CUDA 顯卡的測試（CI 跳過）",
+]
