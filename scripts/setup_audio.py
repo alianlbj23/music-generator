@@ -1,0 +1,186 @@
+"""安裝／修復音訊工具（FluidSynth + SoundFont 音色庫）的互動選單。
+
+換電腦時重跑這支就好：uv run python scripts/setup_audio.py
+（start.bat 選單的「安裝／修復音訊工具」也是呼叫這支）
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+import questionary
+
+from melody_gen.config import OUTPUTS_DIR, SOUNDFONTS_DIR, TOOLS_DIR
+from melody_gen.downloads import download
+
+log = logging.getLogger("setup_audio")
+
+FLUIDSYNTH_DIR = TOOLS_DIR / "fluidsynth"
+
+# Windows：FluidSynth 官方 GitHub release（LGPL-2.1），固定版本與雜湊
+FLUIDSYNTH_WIN_URL = (
+    "https://github.com/FluidSynth/fluidsynth/releases/download/v2.6.3/"
+    "fluidsynth-v2.6.3-win10-x64-cpp11.zip"
+)
+FLUIDSYNTH_WIN_SHA256 = "5522023a247de0e7d27c7678733d5abe7a591ef3b5fa400a520b8b50e0ae3791"
+
+# Linux（Debian/Ubuntu）：不需 sudo，用 apt-get download 下載套件後解壓到 tools/
+LINUX_DEB_PACKAGES = [
+    "fluidsynth",
+    "libfluidsynth3",
+    "libinstpatch-1.0-2",
+    "libpipewire-0.3-0t64",
+    "libjack-jackd2-0",
+    "libspa-0.2-modules",
+]
+
+# SoundFont：GeneralUser GS v2.0.3（S. Christian Collins），免費授權，可用於商業用途
+SOUNDFONT_NAME = "GeneralUser-GS.sf2"
+SOUNDFONT_URL = (
+    "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/"
+    "684543d5e5efaef08d02be50dcda8d552478fa60/GeneralUser-GS.sf2"
+)
+SOUNDFONT_SHA256 = "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe"
+SOUNDFONT_LICENSE_URL = (
+    "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/"
+    "684543d5e5efaef08d02be50dcda8d552478fa60/documentation/LICENSE.txt"
+)
+
+CMD_TIMEOUT_SEC = 300
+
+
+def install_fluidsynth_windows() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        zpath = download(FLUIDSYNTH_WIN_URL, Path(tmp) / "fluidsynth.zip", FLUIDSYNTH_WIN_SHA256)
+        if FLUIDSYNTH_DIR.exists():
+            shutil.rmtree(FLUIDSYNTH_DIR)
+        FLUIDSYNTH_DIR.mkdir(parents=True)
+        with zipfile.ZipFile(zpath) as zf:
+            for name in zf.namelist():
+                target = (FLUIDSYNTH_DIR / name).resolve()
+                if FLUIDSYNTH_DIR.resolve() not in target.parents and target != FLUIDSYNTH_DIR:
+                    raise ValueError(f"壓縮檔內有不安全的路徑：{name}")
+            zf.extractall(FLUIDSYNTH_DIR)
+
+
+def install_fluidsynth_linux() -> None:
+    apt_get = shutil.which("apt-get")
+    dpkg = shutil.which("dpkg")
+    if not apt_get or not dpkg:
+        raise RuntimeError(
+            "這台 Linux 沒有 apt-get。請用系統的套件管理員安裝 fluidsynth（例如 dnf install fluidsynth）"
+        )
+    with tempfile.TemporaryDirectory() as tmp:
+        print("  用 apt-get download 下載套件（不需要 sudo）…")
+        subprocess.run(
+            [apt_get, "download", *LINUX_DEB_PACKAGES],
+            cwd=tmp, check=True, timeout=CMD_TIMEOUT_SEC,
+        )  # fmt: skip
+        if FLUIDSYNTH_DIR.exists():
+            shutil.rmtree(FLUIDSYNTH_DIR)
+        FLUIDSYNTH_DIR.mkdir(parents=True)
+        for deb in sorted(Path(tmp).glob("*.deb")):
+            subprocess.run(
+                [dpkg, "-x", str(deb), str(FLUIDSYNTH_DIR)], check=True, timeout=CMD_TIMEOUT_SEC
+            )
+
+
+def install_fluidsynth() -> None:
+    print("▶ 安裝 FluidSynth …")
+    if sys.platform == "win32":
+        install_fluidsynth_windows()
+    elif sys.platform.startswith("linux"):
+        install_fluidsynth_linux()
+    else:
+        raise RuntimeError("目前只支援 Windows 與 Linux")
+    print("  FluidSynth 安裝完成")
+
+
+def install_soundfont() -> None:
+    print("▶ 下載 SoundFont 音色庫 GeneralUser GS（約 31 MB）…")
+    download(SOUNDFONT_URL, SOUNDFONTS_DIR / SOUNDFONT_NAME, SOUNDFONT_SHA256, timeout=120)
+    download(SOUNDFONT_LICENSE_URL, SOUNDFONTS_DIR / "GeneralUser-GS-LICENSE.txt", timeout=60)
+    print("  音色庫下載完成")
+
+
+def check_status() -> bool:
+    """檢查並試轉一段 WAV；成功回傳 True。"""
+    from melody_gen.midi_utils import Note, write_notes
+    from melody_gen.render import AudioToolMissing, find_fluidsynth, find_soundfont, render_wav
+
+    ok = True
+    try:
+        print(f"FluidSynth：{find_fluidsynth()}")
+    except AudioToolMissing as exc:
+        print(f"FluidSynth：❌ {exc}")
+        ok = False
+    try:
+        print(f"音色庫    ：{find_soundfont()}")
+    except AudioToolMissing as exc:
+        print(f"音色庫    ：❌ {exc}")
+        ok = False
+    if not ok:
+        return False
+    test_dir = OUTPUTS_DIR / "setup_test"
+    midi = test_dir / "scale.mid"
+    scale = [60, 62, 64, 65, 67, 69, 71, 72]
+    write_notes([Note(i * 0.3, i * 0.3 + 0.28, p) for i, p in enumerate(scale)], midi)
+    try:
+        wav = render_wav(midi, test_dir / "scale.wav")
+    except (RuntimeError, OSError) as exc:
+        log.exception("試轉失敗")
+        print(f"試轉 WAV  ：❌ {exc}")
+        return False
+    print(f"試轉 WAV  ：✅ {wav}（{wav.stat().st_size / 1024:.0f} KB）")
+    return True
+
+
+def _run_step(label: str, fn) -> bool:
+    try:
+        fn()
+        return True
+    except subprocess.TimeoutExpired:
+        print(f"❌ {label}逾時，請確認網路後再試一次")
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        log.exception("%s失敗", label)
+        print(f"❌ {label}失敗：{exc}")
+    return False
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    while True:
+        choice = questionary.select(
+            "音訊工具（試聽用）要做什麼？",
+            choices=[
+                "一鍵安裝（FluidSynth + 音色庫）",
+                "只安裝／修復 FluidSynth",
+                "只下載音色庫",
+                "檢查狀態並試轉一段 WAV",
+                "離開",
+            ],
+        ).ask()
+        if choice is None or choice == "離開":
+            return 0
+        if choice.startswith("一鍵"):
+            if _run_step("安裝 FluidSynth", install_fluidsynth) and _run_step(
+                "下載音色庫", install_soundfont
+            ):
+                check_status()
+        elif choice.startswith("只安裝"):
+            _run_step("安裝 FluidSynth", install_fluidsynth)
+        elif choice.startswith("只下載"):
+            _run_step("下載音色庫", install_soundfont)
+        else:
+            check_status()
+        print()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
