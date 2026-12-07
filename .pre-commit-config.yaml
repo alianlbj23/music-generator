@@ -1,0 +1,36 @@
+# 安裝：uv run pre-commit install --hook-type pre-commit --hook-type commit-msg
+default_install_hook_types: [pre-commit, commit-msg]
+repos:
+  - repo: local
+    hooks:
+      - id: forbidden-files
+        name: 擋下音檔／MIDI／權重／.env
+        entry: python scripts/hooks/check_forbidden_files.py
+        language: python
+        pass_filenames: true
+        stages: [pre-commit]
+      - id: ruff-check
+        name: ruff check
+        entry: ruff check --fix
+        language: python
+        additional_dependencies: ["ruff==0.17.6"]
+        types_or: [python, pyi]
+        stages: [pre-commit]
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format
+        language: python
+        additional_dependencies: ["ruff==0.17.6"]
+        types_or: [python, pyi]
+        stages: [pre-commit]
+      - id: commit-msg-format
+        name: commit 訊息格式（Conventional Commits）
+        entry: python scripts/hooks/check_commit_msg.py
+        language: python
+        stages: [commit-msg]
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        stages: [pre-commit]
