@@ -1,0 +1,6 @@
+[melody-gen] 這個資料夾是 WSL（Linux）裡的專案，不能直接在 Windows 執行：
+  Windows 和 WSL 會搶同一個 Python 環境（.venv）而互相弄壞。
+
+請在 Windows 另外下載一份到本機硬碟，例如在命令提示字元輸入：
+  git clone https://github.com/alianlbj23/music-generator.git C:\melody-gen
+然後雙擊 C:\melody-gen\start.bat。
