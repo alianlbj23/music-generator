@@ -1,1 +1,193 @@
-# music-generator
+# 🎵 旋律生成器 melody-gen
+
+上傳幾首你喜歡的歌（mp3 或 MIDI），從每首歌各選一段「種子片段」，AI 會生成一段**全新的單旋律**，並列出它和每首原曲的**相似度**，幫你避開跟原曲太像的結果。
+
+> ⚠️ 相似度只是旋律上的參考數值，不代表任何法律判斷。
+
+## 功能
+
+- **上傳歌曲**：可一次上傳多首 mp3、wav、flac、m4a、ogg 或 MIDI。
+  - 音檔會先用 RoFormer 模型分離人聲，再用 YourMT3+ 轉成旋律。
+  - MIDI 會直接整理成單旋律（同一時間只留最高音）。
+  - 同一首歌第二次上傳會直接使用快取。
+- **選種子片段**：每首歌設定起點和長度（秒），並可以先試聽。
+- **生成**：Anticipatory Music Transformer（`stanford-crfm/music-medium-800k`）會接著種子往下寫，可調整三項：
+  - 生成長度
+  - 創意程度（保守 ←→ 大膽）
+  - 候選數量（預設 3 個）
+- **每個候選都提供**：
+  - 試聽播放器
+  - 下載 MIDI、下載 WAV
+  - 鋼琴卷軸圖（黃色底是最相似的片段）
+  - 對每首參考曲的相似度，超過門檻時顯示 ⚠️
+- **相似度**：採用 Yin, Reuben, Stepney & Collins (2022) 論文的 cardinality score，用滑動視窗逐段比較；移調或整段平移後仍能認出相同旋律。
+
+## 系統需求
+
+- Windows 10/11（64 位元）。Linux x86_64 也可以使用。
+- NVIDIA 顯示卡，建議 RTX 40 或 50 系列，顯示卡記憶體 8 GB 以上，並安裝最新版驅動程式。
+  - RTX 50 系列需要 CUDA 12.8 以上的 PyTorch，本專案已經設定好。
+- 約 **20 GB** 硬碟空間：
+  - 主程式環境約 5 GB
+  - 轉譜工具環境約 7 GB
+  - 各種模型約 3 GB
+- 第一次安裝與第一次使用時都需要網路，用來下載套件和模型。
+
+## 安裝與使用（從雙擊 start.bat 開始）
+
+1. **下載專案**：用 Git 下載（`git clone`）。也可以在 GitHub 頁面按「Code → Download ZIP」，但這樣之後就不能用選單自動更新。
+2. **雙擊 `start.bat`**：
+   - 如果電腦沒有 [uv](https://docs.astral.sh/uv/)，它會用官方安裝程式自動安裝。
+   - 接著自動安裝所有 Python 套件。第一次大約需要 5～15 分鐘，要下載約 3 GB。
+3. 出現主選單後用方向鍵選擇、Enter 確認：
+
+   ```
+   1. 啟動旋律生成器（自動開瀏覽器）
+   2. 檢查更新並更新
+   3. 檢查環境
+   4. 安裝／修復音訊工具
+   5. 安裝／修復轉譜工具
+   0. 離開
+   ```
+
+4. **第一次使用請依序做以下三件事**：
+   - 選 **3. 檢查環境**，確認有抓到顯示卡。
+   - 選 **4. 安裝／修復音訊工具**，再選「一鍵安裝」。這會安裝 FluidSynth 和 GeneralUser GS 音色庫，試聽和下載 WAV 都需要它們。
+   - 選 **5. 安裝／修復轉譜工具**，再選「安裝」。這會安裝 YourMT3+，下載約 3 GB，大約需要 10～20 分鐘。
+     - 如果你只會上傳 MIDI，可以跳過這一步。
+5. 選 **1. 啟動旋律生成器**，瀏覽器會自動打開操作頁面。介面只在本機（127.0.0.1）開放，同網路的其他電腦連不到。
+   - 第一次生成時會自動下載 AMT 模型（約 1.4 GB）。
+   - 第一次上傳音檔時會自動下載人聲分離模型（約 870 MB）。
+   - 要結束時，在黑色視窗按 `Ctrl + C`。
+
+### 使用步驟
+
+1. **① 上傳歌曲**：把檔案拖進上傳區。音檔每首大約要處理 1～3 分鐘，畫面上會顯示進度。
+2. **② 選種子片段**：每首歌填「起點」和「長度」（秒），可以先試聽找喜歡的段落。
+   - 建議每段 5～15 秒，最長 30 秒。
+3. **③ 生成設定**：設定生成長度、創意程度和候選數量。
+   - 「進階設定」可以填亂數種子，填同一個數字就能重現同樣的結果。
+4. 按 **✨ 生成旋律**。
+5. **④ 結果**：試聽每個候選、下載 MIDI 或 WAV，並看相似度表格。出現 ⚠️ 代表這段和某首原曲相當像，建議換一個候選或重新生成。
+
+### 檔案放在哪裡
+
+| 資料夾 | 內容 |
+|---|---|
+| `outputs/sessions/` | 每次生成的 MIDI、WAV、鋼琴卷軸圖 |
+| `outputs/cache/` | 音檔的人聲分離和轉譜快取。可以刪除，刪了只是下次要重新處理 |
+| `outputs/logs/app.log` | 錯誤記錄，回報問題時請附上這個檔案 |
+| `models/` | 模型權重（自動下載） |
+| `soundfonts/`、`tools/` | 音色庫、FluidSynth、ffmpeg |
+| `external/yourmt3/` | 轉譜工具與它自己的環境 |
+
+這些資料夾都不會進 git。
+
+## 設定（config.toml）
+
+- `[similarity] warn_threshold`：相似度超過多少顯示 ⚠️，預設 0.5。
+  - 論文沒有提出固定的抄襲門檻，只用人類作品之間的相似度當基準線：平均約 0.30，信賴區間上緣約 0.33。
+  - 論文中被點名「抄太多」的生成片段，相似度約 0.51～0.57。
+  - 因此預設取 0.5。詳細推導寫在 config.toml 的註解。
+- `[similarity]` 的其他欄位：視窗長度、步進、時間容許誤差。
+- `[generation]`：介面上的預設值和旋律音域。
+- `[update] github_repo`：GitHub repo 網址，選單用它檢查有沒有新版。
+  - 留空就不檢查。
+  - 檢查時只查詢最新版本號，不會送出任何使用者資料。
+
+## 授權整理
+
+本專案會用到下列模型、資料與工具。除了 Python 套件和 `scripts/yourmt3_runner.py` 以外，其他都**不隨程式散布**，而是在使用者電腦上另外下載。
+
+| 項目 | 用途 | 授權 | 來源 |
+|---|---|---|---|
+| Anticipatory Music Transformer（程式碼） | 生成 | Apache-2.0 | https://github.com/jthickstun/anticipation （固定 commit `af37397`） |
+| `stanford-crfm/music-medium-800k`（權重） | 生成 | Apache-2.0（HF 模型卡標示） | https://huggingface.co/stanford-crfm/music-medium-800k （固定 revision `93b6eb7`） |
+| Lakh MIDI Dataset | AMT 的訓練資料 | CC BY 4.0（資料集本身）。資料集裡各首歌曲的著作權屬於原權利人 | https://colinraffel.com/projects/lmd/ |
+| Mel-Band RoFormer 人聲模型（Kimberley Jensen，`vocals_mel_band_roformer.ckpt`） | 人聲分離 | MIT（HF 模型卡 KimberleyJSN/melbandroformer 標示）。原 GitHub repo 沒有附 LICENSE 檔 | 由 audio-separator 從其 GitHub release 鏡像下載。原始出處：https://huggingface.co/KimberleyJSN/melbandroformer |
+| audio-separator | 執行 RoFormer | MIT | https://github.com/nomadkaraoke/python-audio-separator |
+| YourMT3 / YourMT3+（程式碼） | 轉譜 | **GPL-3.0**（GitHub repo）。HF Space 與模型卡標示 Apache-2.0，本專案一律以較嚴格的 GPL-3.0 處理 | 程式碼：HF Space `mimbres/YourMT3`（revision `5e66c1e`）。GitHub：https://github.com/mimbres/YourMT3 |
+| YourMT3+ 權重「YPTF.MoE+Multi (noPS)」 | 轉譜 | 模型卡標示 Apache-2.0 | HF `mimbres/YourMT3`（revision `e45ebd7`） |
+| `scripts/yourmt3_runner.py` | 呼叫 YourMT3 的小程式 | **GPL-3.0-or-later**（因為它 import YourMT3） | 本專案 |
+| GeneralUser GS v2.0.3 | SoundFont 音色庫 | GeneralUser GS License v2.0：可自由用於個人或商業音樂製作，也可放入軟體專案 | https://github.com/mrbumpy409/GeneralUser-GS |
+| FluidSynth 2.6.3 | MIDI 轉 WAV | LGPL-2.1（以獨立執行檔呼叫） | https://github.com/FluidSynth/fluidsynth |
+| ffmpeg（imageio-ffmpeg 內附） | audio-separator 需要 | imageio-ffmpeg 本身是 BSD-2-Clause；內附的 ffmpeg 執行檔是 GPL／LGPL（以獨立執行檔呼叫） | https://github.com/imageio/imageio-ffmpeg |
+| Gradio | 介面 | Apache-2.0 | https://github.com/gradio-app/gradio |
+
+**GPL 隔離方式**：YourMT3 安裝在 `external/yourmt3/`，有自己獨立的 uv 環境。主程式只用 subprocess 執行 `yourmt3_runner.py`，從不 import YourMT3 的程式碼。
+
+## 已知限制
+
+- **相似度和論文的差異**：論文用「拍」當時間單位、用 morphetic pitch 當音高，本專案改用「秒」和 MIDI 音高，原因是轉譜結果沒有可靠的拍點與記譜拼法。因此：
+  - 同一段旋律如果用**不同速度**演奏，可能認不出來。
+  - 大調改成小調這類改寫，會被當成不同的旋律。
+- **相似度的比較對象**：只比較你上傳的歌，不會跟世界上其他歌曲比對。
+- **轉譜品質**：
+  - 取決於歌曲的人聲是否清楚。
+  - 純樂器的歌，或人聲被伴奏蓋住的歌，可能轉出很少的音符。
+  - 用簡單合成音（例如純正弦波）做的音檔，YourMT3+ 可能整段漏抓。
+- **生成長度上限**：AMT 的時間軸上限是 100 秒，所以所有種子長度加上生成長度不能超過 95 秒。
+  - 模型的上下文約 340 個音，排在越後面的種子影響越大。
+- **生成可能和種子非常像**：尤其是簡單、重複性高的旋律。這正是相似度欄位的用途，看到 ⚠️ 請換一個候選。
+- 一次最多處理 8 首歌、5 個候選。
+- 單旋律整理採「同時間只留最高音」，遇到和聲或第二聲部時，可能會選到非主旋律的音。
+- 開發和自動測試都在 Linux（WSL2）上進行。Windows 版 FluidSynth 有實際跑過轉檔，但 `start.bat` 與轉譜工具在原生 Windows 上的完整安裝流程**尚未實測**。
+- 路徑很長時，Windows 可能遇到 260 字元路徑上限。建議把專案放在短路徑，例如 `C:\melody-gen`。
+
+## 開發者
+
+```bash
+uv sync                                    # 安裝相依
+uv run pytest                              # 全部測試（含需要 GPU/模型的測試）
+uv run pytest -m "not slow and not gpu"    # 跟 CI 一樣，跳過需要模型的測試
+uv run ruff check . && uv run ruff format --check .
+uv run pre-commit install                  # 安裝 git hooks（pre-commit + commit-msg）
+```
+
+- **commit 訊息**：使用 Conventional Commits（`feat:`、`fix:`、`chore:`、`docs:`…）。格式不對時，hook 會用繁體中文提示正確寫法。
+- **pre-commit 會擋下**：音檔、MIDI、權重、音色庫、`.env`，以及 gitleaks 偵測到的金鑰。
+
+## 設定自動發版（release-please）
+
+`.github/workflows/release.yml` 會在每次推到 `main` 時，根據 commit 訊息自動開一個「發版 PR」。合併這個 PR 之後，會自動建立 GitHub Release 和 tag，主選單也就能偵測到新版本。
+
+這裡必須用 **Personal Access Token（PAT）**，不能用預設的 `GITHUB_TOKEN`。原因是用 `GITHUB_TOKEN` 開出來的 PR **不會觸發 CI**，發版 PR 會一直等不到檢查結果。
+
+### 步驟
+
+1. **建立 GitHub repo**（已經有 repo 可跳過）
+   1. 登入 GitHub，按右上角「＋」→「New repository」，建立 repo（例如 `melody-gen`）。
+   2. 在本機專案資料夾執行下面兩行（把網址換成你的）：
+      ```bash
+      git remote set-url origin https://github.com/你的帳號/melody-gen.git
+      git push -u origin main
+      ```
+
+2. **建立 PAT（fine-grained token）**
+   1. 打開 GitHub →右上角頭像 →「Settings」。
+   2. 左側最下面「Developer settings」→「Personal access tokens」→「Fine-grained tokens」→「Generate new token」。
+   3. Token name 填 `release-please`。Expiration 依需求選擇，到期後要重新建立。
+   4. 「Repository access」選「Only select repositories」，然後選你的 melody-gen repo。
+   5. 「Permissions → Repository permissions」設定三項：
+      - **Contents**：Read and write
+      - **Pull requests**：Read and write
+      - **Issues**：Read and write（release-please 會建立標籤）
+   6. 按「Generate token」，**馬上複製** token。它只會顯示這一次。
+
+3. **把 PAT 放進 repo secrets**
+   1. 打開你的 repo →「Settings」→ 左側「Secrets and variables」→「Actions」。
+   2. 按「New repository secret」。
+   3. Name 必須填 **`RELEASE_PLEASE_TOKEN`**，Secret 貼上剛剛複製的 token，按「Add secret」。
+
+4. **允許 Actions 建立 PR**
+   1. 打開 repo「Settings」→「Actions」→「General」。
+   2. 拉到最下面「Workflow permissions」，勾選「Allow GitHub Actions to create and approve pull requests」，按「Save」。
+
+5. **讓選單能檢查更新**：把 `config.toml` 的 `[update] github_repo` 填成你的 repo 網址，例如 `"https://github.com/你的帳號/melody-gen"`，然後 commit 並 push。
+
+6. **之後怎麼發版**
+   1. 照常用 `feat:` / `fix:` 寫 commit 並推到 `main`。
+   2. 幾分鐘後 repo 會出現一個名為「chore(main): release x.y.z」的 PR。
+   3. 等 CI 通過後合併這個 PR，就完成發版。
+
+> gitleaks 檢查：個人帳號的 repo 不需要額外設定。如果 repo 屬於組織（organization），需要到 https://gitleaks.io 申請免費授權碼，並在 repo secrets 加入 `GITLEAKS_LICENSE`。
