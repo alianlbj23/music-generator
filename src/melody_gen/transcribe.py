@@ -68,7 +68,7 @@ def run_yourmt3(audio: Path, out_midi: Path) -> Path:
         )
     out_midi.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        str(yourmt3_python()), str(yourmt3_runner()),
+        str(yourmt3_python()), "-I", str(yourmt3_runner()),
         "--input", str(audio), "--output", str(out_midi),
     ]  # fmt: skip
     env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONPATH")}
