@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: ruff + pytest（不下載模型、不用 GPU）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.11"
+          enable-cache: true
+      - name: 安裝相依套件
+        run: uv sync --frozen
+      - name: ruff check
+        run: uv run --frozen ruff check .
+      - name: ruff format --check
+        run: uv run --frozen ruff format --check .
+      - name: pytest（跳過需要模型或 GPU 的測試）
+        run: uv run --frozen pytest -m "not slow and not gpu"
+
+  forbidden-files:
+    name: 禁止檔案檢查（音檔／MIDI／權重／.env）
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: 檢查 repo 內所有檔案
+        run: python scripts/hooks/check_forbidden_files.py --all
+
+  gitleaks:
+    name: gitleaks 金鑰掃描
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 個人帳號的 repo 不需要；若 repo 屬於組織（organization）才需要設定
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
