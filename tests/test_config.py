@@ -7,7 +7,10 @@ def test_project_config_file_loads():
     load_config.cache_clear()
     cfg = load_config(CONFIG_PATH)
     assert 0 < cfg.similarity.warn_threshold <= 1
-    assert cfg.update.github_repo == ""  # 預設留空
+    # 選單用這個網址檢查更新，必須是可解析的 GitHub repo
+    from melody_gen.updater import parse_repo
+
+    assert parse_repo(cfg.update.github_repo) == ("alianlbj23", "music-generator")
 
 
 def test_defaults_when_sections_missing():
