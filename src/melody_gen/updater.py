@@ -91,7 +91,7 @@ def update_project(root: Path) -> tuple[bool, str]:
     if not uv:
         return False, "找不到 uv，請重新執行 start.bat 讓它自動安裝"
     try:
-        status = _run([git, "status", "--porcelain"], root, 30)
+        status = _run([git, "status", "--porcelain", "--untracked-files=no"], root, 30)
         if status.returncode != 0:
             return False, "這個資料夾不是 git 專案，無法自動更新（請用 git clone 下載）"
         if status.stdout.strip():

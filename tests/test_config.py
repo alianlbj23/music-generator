@@ -35,3 +35,20 @@ def test_int_is_accepted_for_float():
 def test_invalid_config_raises_chinese_error(data):
     with pytest.raises(ValueError, match="config.toml"):
         parse_config(data)
+
+
+def test_local_config_overrides_project_config(tmp_path):
+    base = tmp_path / "config.toml"
+    local = tmp_path / "config.local.toml"
+    base.write_text("[similarity]\nwarn_threshold = 0.5\nwindow_sec = 8.0\n", encoding="utf-8")
+    local.write_text("[similarity]\nwarn_threshold = 0.6\n", encoding="utf-8")
+    cfg = load_config.__wrapped__(base, local)
+    assert cfg.similarity.warn_threshold == 0.6
+    assert cfg.similarity.window_sec == 8.0  # 沒覆寫的欄位沿用 config.toml
+
+
+def test_local_config_is_optional(tmp_path):
+    base = tmp_path / "config.toml"
+    base.write_text("[generation]\nn_candidates = 4\n", encoding="utf-8")
+    cfg = load_config.__wrapped__(base, tmp_path / "missing.toml")
+    assert cfg.generation.n_candidates == 4

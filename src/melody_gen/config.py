@@ -9,6 +9,8 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = PROJECT_ROOT / "config.toml"
+# 使用者自己的設定（不進 git，選單更新時不會被覆蓋，也不會擋住更新）
+LOCAL_CONFIG_PATH = PROJECT_ROOT / "config.local.toml"
 MODELS_DIR = PROJECT_ROOT / "models"
 OUTPUTS_DIR = PROJECT_ROOT / "outputs"
 CACHE_DIR = OUTPUTS_DIR / "cache"
@@ -90,10 +92,23 @@ def parse_config(data: dict) -> Config:
     return cfg
 
 
-@lru_cache(maxsize=1)
-def load_config(path: Path = CONFIG_PATH) -> Config:
-    """讀 config.toml；檔案不存在時使用預設值。"""
+def _read_toml(path: Path) -> dict:
     if not path.exists():
-        return parse_config({})
+        return {}
     with path.open("rb") as fh:
-        return parse_config(tomllib.load(fh))
+        try:
+            return tomllib.load(fh)
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"{path.name} 格式錯誤：{exc}") from exc
+
+
+@lru_cache(maxsize=1)
+def load_config(path: Path = CONFIG_PATH, local_path: Path = LOCAL_CONFIG_PATH) -> Config:
+    """讀 config.toml，再用 config.local.toml 逐欄覆寫；檔案不存在時使用預設值。"""
+    data = _read_toml(path)
+    for section, values in _read_toml(local_path).items():
+        if isinstance(values, dict) and isinstance(data.get(section), dict):
+            data[section] = {**data[section], **values}
+        else:
+            data[section] = values
+    return parse_config(data)

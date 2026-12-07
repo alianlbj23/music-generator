@@ -1,4 +1,10 @@
-# melody-gen 設定檔
+# melody-gen 設定檔（預設值）
+#
+# ⚠️ 想改設定時請不要直接改這個檔案：
+#    建立 config.local.toml，只寫要改的欄位，例如
+#        [similarity]
+#        warn_threshold = 0.6
+#    config.local.toml 不會進 git，選單「檢查更新並更新」也不會覆蓋它。
 # 修改後重新啟動旋律生成器即可生效。
 
 [similarity]

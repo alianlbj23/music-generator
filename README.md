@@ -85,6 +85,15 @@
 
 ## 設定（config.toml）
 
+`config.toml` 放的是預設值。**想改設定時，請另外建立 `config.local.toml`**，裡面只寫要改的欄位，例如：
+
+```toml
+[similarity]
+warn_threshold = 0.6
+```
+
+`config.local.toml` 不會進 git，用選單更新時也不會被覆蓋或擋住更新。可以設定的欄位：
+
 - `[similarity] warn_threshold`：相似度超過多少顯示 ⚠️，預設 0.5。
   - 論文沒有提出固定的抄襲門檻，只用人類作品之間的相似度當基準線：平均約 0.30，信賴區間上緣約 0.33。
   - 論文中被點名「抄太多」的生成片段，相似度約 0.51～0.57。
