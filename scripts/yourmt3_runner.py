@@ -9,7 +9,7 @@
 #
 # Usage:
 #   python yourmt3_runner.py --input song.wav --output song.mid
-#                            [--checkpoint "YPTF.MoE+Multi (noPS)"] [--device cuda|cpu]
+#                            [--checkpoint "YPTF.MoE+Multi (noPS)"] [--device cuda|mps|cpu]
 #
 # stdout: only machine-readable lines ("PROGRESS <0..1>", "OUTPUT <path>", "NOTES <n>").
 # stderr: logs / diagnostics; the last line on failure starts with "ERROR:".
@@ -174,7 +174,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         choices=sorted(CHECKPOINTS),
         help=f'model preset (default: "{DEFAULT_CHECKPOINT}")',
     )
-    p.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
+    p.add_argument("--device", default="cuda", choices=["cuda", "mps", "cpu"])
     p.add_argument("--batch-size", type=int, default=8, help="segments per batch (default 8)")
     p.add_argument(
         "--home", default=None, help="YourMT3 install dir (default: auto / $YOURMT3_HOME)"
@@ -250,6 +250,8 @@ def run(args: argparse.Namespace) -> int:
 
     if args.device == "cuda" and not torch.cuda.is_available():
         raise RunnerError("CUDA GPU not available to PyTorch (use --device cpu)", EXIT_ENV)
+    if args.device == "mps" and not torch.backends.mps.is_available():
+        raise RunnerError("Apple GPU (MPS) not available to PyTorch (use --device cpu)", EXIT_ENV)
     device = torch.device(args.device)
     progress(0.02)
 

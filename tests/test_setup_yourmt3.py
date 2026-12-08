@@ -60,7 +60,9 @@ def test_arm64_uses_the_cuda_13_index(setup_mod):
     cfg = tomllib.loads(setup_mod.PYPROJECT_TOML)["tool"]["uv"]
     by_marker = {s["marker"]: s["index"] for s in cfg["sources"]["torch"]}
     assert by_marker["platform_machine == 'aarch64'"] == "pytorch-cu130"
-    assert by_marker["platform_machine != 'aarch64'"] == "pytorch-cu128"
+    assert (
+        by_marker["sys_platform != 'darwin' and platform_machine != 'aarch64'"] == "pytorch-cu128"
+    )
     assert cfg["sources"]["torchaudio"] == cfg["sources"]["torch"]
     assert {i["name"] for i in cfg["index"]} == {"pytorch-cu128", "pytorch-cu130"}
 
@@ -128,3 +130,60 @@ def test_http_get_does_not_retry_http_errors_like_404(setup_mod, monkeypatch):
 def test_http_get_only_allows_https(setup_mod):
     with pytest.raises(ValueError):
         setup_mod._http_get("http://example.invalid/x")
+
+
+# ---------------------------------------------------------------- macOS（Apple 晶片）
+
+
+def test_runtime_supports_macos_apple_silicon_from_pypi(setup_mod):
+    cfg = tomllib.loads(setup_mod.PYPROJECT_TOML)
+    envs = cfg["tool"]["uv"]["environments"]
+    assert "sys_platform == 'darwin' and platform_machine == 'arm64'" in envs
+    # Mac 的 torch 從 PyPI 安裝：所有 CUDA index 的 marker 都要排除 darwin
+    for source in cfg["tool"]["uv"]["sources"]["torch"]:
+        marker = source["marker"]
+        assert "darwin" in marker or "aarch64'" in marker and "==" in marker, marker
+    deps = cfg["project"]["dependencies"]
+    assert "torch==2.8.0; platform_machine != 'aarch64'" in deps  # Mac 也用 2.8.0
+
+
+def _status_from_probe(setup_mod, monkeypatch, info):
+    monkeypatch.setattr(setup_mod, "_probe_env", lambda: info)
+    monkeypatch.setattr(setup_mod, "is_installed", lambda: True)
+    monkeypatch.setattr(
+        setup_mod, "_read_marker", lambda: {"install_format": setup_mod.INSTALL_FORMAT}
+    )
+    return setup_mod._check_env_status(setup_mod.Status())
+
+
+def test_status_accepts_apple_gpu(setup_mod, monkeypatch):
+    st = _status_from_probe(
+        setup_mod,
+        monkeypatch,
+        {"python": "3.11", "torch": "2.8.0", "cuda": False, "mps": True, "mps_op": True},
+    )
+    assert st.gpu_ok and st.device == "mps"
+    assert any("Apple" in d for d in st.details)
+    assert not st.problems
+
+
+def test_status_with_cuda_picks_cuda(setup_mod, monkeypatch):
+    st = _status_from_probe(
+        setup_mod, monkeypatch,
+        {"python": "3.11", "torch": "2.8.0", "cuda": True, "cuda_op": True, "gpu": "RTX", "cap": "12.0", "vram_gb": 12},
+    )  # fmt: skip
+    assert st.gpu_ok and st.device == "cuda"
+
+
+def test_status_without_gpu_falls_back_to_cpu(setup_mod, monkeypatch):
+    st = _status_from_probe(
+        setup_mod, monkeypatch, {"python": "3.11", "torch": "2.8.0", "cuda": False, "mps": False}
+    )
+    assert not st.gpu_ok and st.device == "cpu" and st.problems
+
+
+def test_transcribe_accepts_mps_device(setup_mod, tmp_path):
+    with pytest.raises(setup_mod.SetupError):  # 不是裝置錯誤，而是找不到音檔
+        setup_mod.transcribe(tmp_path / "nope.wav", tmp_path / "o.mid", device="mps")
+    with pytest.raises(ValueError):
+        setup_mod.transcribe(tmp_path / "nope.wav", tmp_path / "o.mid", device="tpu")
