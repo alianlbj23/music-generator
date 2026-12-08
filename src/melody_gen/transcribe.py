@@ -19,13 +19,16 @@ from pathlib import Path
 
 from melody_gen.config import CACHE_DIR, EXTERNAL_DIR
 from melody_gen.errors import InvalidInputError, ProcessingError
+from melody_gen.melody_cleanup import clean_melody
 from melody_gen.midi_utils import read_notes, to_monophonic, write_notes
 from melody_gen.separate import separate_vocals
 
 log = logging.getLogger(__name__)
 
-# 處理流程改版時調高，讓舊快取失效
+# 人聲分離或轉譜的做法改版時調高，讓舊快取整個失效（要重跑模型，很慢）
 PIPELINE_VERSION = "1"
+# 只有最後的旋律整理改版時調高：舊快取的人聲和原始轉譜會留用，只重做整理
+MELODY_VERSION = 2
 YOURMT3_HOME = EXTERNAL_DIR / "yourmt3"
 TRANSCRIBE_TIMEOUT_SEC = 30 * 60
 AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg"}
@@ -121,7 +124,7 @@ def audio_to_melody_midi(audio_path: str | Path, progress: Progress | None = Non
             progress(frac, msg)
 
     work = cache_dir_for(audio)
-    melody = work / "melody.mid"
+    melody = work / f"melody-v{MELODY_VERSION}.mid"
     if melody.is_file():
         report(1.0, "使用快取的轉譜結果")
         return melody
@@ -144,8 +147,8 @@ def audio_to_melody_midi(audio_path: str | Path, progress: Progress | None = Non
         tmp_raw.unlink(missing_ok=True)
         run_yourmt3(vocals, tmp_raw)
         tmp_raw.replace(raw)
-    report(0.95, "整理成單旋律…")
-    notes = to_monophonic(read_notes(raw))
+    report(0.95, "整理旋律（接回斷掉的音、去掉雜音）…")
+    notes = clean_melody(to_monophonic(read_notes(raw)))
     if not notes:
         raise ProcessingError("轉譜結果沒有任何音符，這首歌可能沒有明顯的人聲旋律")
     write_notes(notes, melody)
