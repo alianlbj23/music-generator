@@ -16,9 +16,22 @@ from statistics import median
 from melody_gen.midi_utils import Note
 
 MIN_NOTE_SEC = 0.06  # 比這個短的音視為雜音
-MERGE_GAP_SEC = 0.05  # 同音高、間隔不超過這個值的音視為同一個音
+MERGE_GAP_SEC = 0.05  # 同音高、間隔不超過這個值的音才考慮合併
+# 合併的兩段裡，較短的那段要比這個短才算「碎片」。
+# 實測三首歌的轉譜：同音高相接的音大多兩段都超過 0.2 秒，那是同一個音高連唱好幾個字，
+# 是真正的節奏，合併掉會把旋律變成一個長音。
+FRAGMENT_SEC = 0.1
 OCTAVE_NEIGHBORS = 3  # 判斷八度誤判時，前後各看幾個音
 OCTAVE_MIN_JUMP = 9  # 和前後音都差這麼多半音以上，才可能是八度誤判
+
+
+def _same_note(prev: Note, cur: Note, removed: float) -> bool:
+    """prev 和 cur 是不是同一個唱出來的音被切開。"""
+    if prev.pitch != cur.pitch or cur.start - prev.end - removed > MERGE_GAP_SEC:
+        return False
+    if removed > 0:
+        return True  # 中間只隔著被刪掉的雜音：一個長音被雜音切開
+    return min(prev.end - prev.start, cur.end - cur.start) < FRAGMENT_SEC
 
 
 def _drop_blips_and_merge(notes: Sequence[Note]) -> list[Note]:
@@ -28,7 +41,7 @@ def _drop_blips_and_merge(notes: Sequence[Note]) -> list[Note]:
         if n.end - n.start < MIN_NOTE_SEC:
             removed += n.end - n.start
             continue
-        if out and out[-1].pitch == n.pitch and n.start - out[-1].end - removed <= MERGE_GAP_SEC:
+        if out and _same_note(out[-1], n, removed):
             prev = out[-1]
             out[-1] = Note(prev.start, max(prev.end, n.end), prev.pitch, prev.velocity)
         else:
