@@ -12,8 +12,16 @@ jobs:
   release-please:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # job 層級的 if 讀不到 secrets，所以先放進環境變數，再由各步驟判斷。
+      HAS_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN != '' }}
     steps:
+      - name: 沒有設定 token，跳過自動發版
+        if: env.HAS_TOKEN != 'true'
+        run: echo "::notice::沒有設定 RELEASE_PLEASE_TOKEN，跳過自動發版。設定方式見 README 的「設定自動發版」。"
+
       - uses: googleapis/release-please-action@v5
+        if: env.HAS_TOKEN == 'true'
         with:
           # 必須用 PAT：預設 GITHUB_TOKEN 開出來的發版 PR 不會觸發 CI。
           # 設定方式見 README 的「設定自動發版」。
