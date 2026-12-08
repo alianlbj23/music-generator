@@ -97,6 +97,88 @@ def classify_upload(path: str) -> str:
     )
 
 
+GENERATE_LABEL = "✨ 生成旋律"
+GENERATING_PREFIX = "⏳"
+
+
+def stage_label(index: int, total: int, name: str, msg: str) -> str:
+    """進度條上的說明：第幾首、哪首歌、目前在哪個階段。"""
+    return f"第 {index + 1}/{total} 首「{name}」：{msg}"
+
+
+def upload_status_text(files, songs) -> str:
+    """「② 選擇種子片段」上方的狀態列（處理結束後顯示）。"""
+    if not files:
+        return "尚未上傳歌曲。上傳後這裡會顯示處理進度。"
+    if not songs:
+        return "❌ 歌曲處理失敗，原因請看右上角的訊息。請修正後重新上傳。"
+    return f"✅ 已處理完成 {len(songs)} 首。請在下面選好種子片段，再按「{GENERATE_LABEL}」。"
+
+
+def lock_for_uploads(files):
+    """開始處理上傳檔：顯示處理中，並鎖住生成按鈕。"""
+    if not files:
+        return upload_status_text(files, []), gr.update(interactive=True, value=GENERATE_LABEL)
+    n = min(len(files), MAX_SONGS)
+    return (
+        f"⏳ 歌曲處理中（共 {n} 首），進度顯示在這裡。處理完成後才能按生成。",
+        gr.update(interactive=False, value="⏳ 歌曲處理中，請稍候…"),
+    )
+
+
+def unlock_after_uploads(files, songs):
+    return upload_status_text(files, songs), gr.update(interactive=True, value=GENERATE_LABEL)
+
+
+def unlock_after_upload_failure(songs):
+    """處理失敗：歌曲清單維持上一次成功的內容，要明講這次沒有成功。"""
+    status = "❌ 這次上傳的歌曲處理失敗，原因請看右上角的訊息。請移除有問題的檔案後重新上傳。"
+    if songs:
+        status += f"下面仍是上一次處理好的 {len(songs)} 首。"
+    return status, gr.update(interactive=True, value=GENERATE_LABEL)
+
+
+def lock_for_generation():
+    return (
+        f"{GENERATING_PREFIX} 生成中，進度顯示在這裡。第一次使用要載入模型，會比較久。",
+        gr.update(interactive=False, value="⏳ 生成中，請稍候…"),
+    )
+
+
+def unlock_after_generation(status: str | None):
+    """生成結束（成功或失敗）後恢復按鈕；狀態列還停在「生成中」代表中途失敗。"""
+    if not status or status.startswith(GENERATING_PREFIX):
+        status = "❌ 生成沒有完成，原因請看右上角的訊息。"
+    return status, gr.update(interactive=True, value=GENERATE_LABEL)
+
+
+def tolerate_missing_ffprobe() -> None:
+    """讓 Gradio 在「有 ffmpeg、沒有 ffprobe」時仍能顯示試聽音檔。
+
+    人聲分離會把 tools/ffmpeg 加進 PATH（imageio-ffmpeg 只附 ffmpeg，沒有 ffprobe）。
+    之後 Gradio 的 gr.Audio 一看到 ffmpeg 就會呼叫 ffprobe 檢查音檔格式，找不到時丟出
+    FFExecutableNotFoundError，整個事件失敗、歌曲清單變成空的。Gradio 自己對其他 ffprobe
+    錯誤的處理是「當成可以播放」，這裡把找不到執行檔的情況也比照辦理。
+    本專案給 gr.Audio 的都是瀏覽器能直接播放的格式（mp3、wav、flac、m4a、ogg）。
+    """
+    from gradio import processing_utils
+    from gradio._vendor.ffmpy.ffmpy import FFExecutableNotFoundError
+
+    original = processing_utils.audio_is_playable
+    if getattr(original, "_melody_gen_wrapped", False):
+        return
+
+    def audio_is_playable(audio_filepath: str) -> bool:
+        try:
+            return original(audio_filepath)
+        except FFExecutableNotFoundError:
+            log.warning("找不到 ffprobe，略過音檔格式檢查：%s", Path(audio_filepath).name)
+            return True
+
+    audio_is_playable._melody_gen_wrapped = True  # type: ignore[attr-defined]
+    processing_utils.audio_is_playable = audio_is_playable
+
+
 def _session_dir() -> Path:
     # 資料夾名稱帶 128 bits 的隨機字串：伺服器模式下其他登入者無法猜到別人的結果路徑
     d = SESSIONS_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(16)}"
@@ -135,7 +217,7 @@ def process_uploads(files, progress=gr.Progress()):
             name = unique_name(Path(p).stem, {x.name for x in songs})
             base = i / len(paths)
             span = 1 / len(paths)
-            progress(base, desc=f"處理「{name}」")
+            progress(base, desc=stage_label(i, len(paths), name, "開始處理"))
             kind = classify_upload(p)
             if kind == "midi":
                 notes = to_monophonic(read_notes(p))
@@ -147,8 +229,8 @@ def process_uploads(files, progress=gr.Progress()):
             else:
                 from melody_gen.transcribe import audio_to_melody_midi
 
-                def sub(frac: float, msg: str, base=base, span=span, name=name) -> None:
-                    progress(base + span * frac, desc=f"「{name}」{msg}")
+                def sub(frac: float, msg: str, base=base, span=span, name=name, i=i) -> None:
+                    progress(base + span * frac, desc=stage_label(i, len(paths), name, msg))
 
                 melody = audio_to_melody_midi(p, progress=sub)
                 notes = read_notes(melody)
@@ -272,7 +354,10 @@ def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress=g
             ]
         progress(1.0, desc="完成")
         log.info("生成完成：%s（seed=%s）", work, seed_value)
-        return [f"亂數種子：{seed_value}（填入「進階設定」可重現同樣結果）", *outputs]
+        return [
+            f"✅ 生成完成，結果在下面的「④ 結果」。亂數種子：{seed_value}（填入「進階設定」可重現同樣結果）",
+            *outputs,
+        ]
     except gr.Error:
         raise
     except Exception as exc:  # noqa: BLE001 - 轉成中文訊息顯示給使用者
@@ -285,6 +370,7 @@ def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress=g
 
 def build_ui() -> gr.Blocks:
     gen_cfg = load_config().generation
+    tolerate_missing_ffprobe()
     with gr.Blocks(title="旋律生成器 melody-gen") as demo:
         gr.Markdown(
             "# 🎵 旋律生成器\n"
@@ -307,6 +393,8 @@ def build_ui() -> gr.Blocks:
             )
 
         gr.Markdown("### ② 選擇每首歌的種子片段")
+        # 進度條畫在這個元件上：歌曲列在處理完成前是隱藏的，畫在那裡使用者看不到
+        upload_status = gr.Markdown(upload_status_text([], []), min_height=90, container=True)
         song_rows = []
         for i in range(MAX_SONGS):
             with gr.Group(visible=False) as row_group:
@@ -341,8 +429,9 @@ def build_ui() -> gr.Blocks:
                 rand_seed = gr.Number(
                     label="亂數種子（0 = 每次隨機；填固定數字可重現結果）", value=0, precision=0
                 )
-        gen_btn = gr.Button("✨ 生成旋律", variant="primary", size="lg")
-        seed_info = gr.Markdown("")
+        gen_btn = gr.Button(GENERATE_LABEL, variant="primary", size="lg")
+        # 生成進度畫在這裡（候選結果在生成完成前是隱藏的）
+        seed_info = gr.Markdown("", min_height=90, container=True)
 
         gr.Markdown("### ④ 結果")
         cand_outputs = []
@@ -360,16 +449,40 @@ def build_ui() -> gr.Blocks:
             cand_outputs += [cg, c_audio, c_midi, c_wav, c_roll, c_sim]
 
         row_outputs = [c for row in song_rows for c in row]
-        uploads.change(
+        # 三段式：先鎖住生成按鈕並顯示「處理中」→ 處理 → 恢復按鈕並更新狀態。
+        # 恢復要在成功和失敗各接一次：實測處理失敗時 .then 不會被觸發，按鈕會一直鎖住。
+        upload_event = uploads.change(
+            lock_for_uploads, inputs=uploads, outputs=[upload_status, gen_btn],
+            show_progress="hidden",
+        ).then(
             process_uploads, inputs=uploads, outputs=[songs_state, *row_outputs],
-            show_progress="full",
+            show_progress="full", show_progress_on=upload_status,
+        )  # fmt: skip
+        upload_event.success(
+            unlock_after_uploads, inputs=[uploads, songs_state],
+            outputs=[upload_status, gen_btn], show_progress="hidden",
+        )  # fmt: skip
+        upload_event.failure(
+            unlock_after_upload_failure, inputs=songs_state,
+            outputs=[upload_status, gen_btn], show_progress="hidden",
         )  # fmt: skip
         seed_inputs = [c for row in song_rows for c in row[3:]]
-        gen_btn.click(
+        gen_event = gen_btn.click(
+            lock_for_generation, outputs=[seed_info, gen_btn], show_progress="hidden"
+        ).then(
             run_generation,
             inputs=[songs_state, length_sec, top_p, n_cand, rand_seed, *seed_inputs],
             outputs=[seed_info, *cand_outputs],
+            show_progress="full",
+            show_progress_on=seed_info,
         )
+        for after in (gen_event.success, gen_event.failure):
+            after(
+                unlock_after_generation,
+                inputs=seed_info,
+                outputs=[seed_info, gen_btn],
+                show_progress="hidden",
+            )
     return demo
 
 

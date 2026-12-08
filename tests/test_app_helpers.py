@@ -152,3 +152,112 @@ def test_run_generation_output_wiring(tmp_path, monkeypatch):
     assert first[4].endswith(".png")  # 鋼琴卷軸
     assert "小星星" in first[5]  # 相似度表格
     assert "沒有生成出音符" in result[7 + 5]  # 第 2 個候選是空的
+
+
+# ---------------------------------------------------------------- 處理中／生成中的狀態提示
+
+
+def test_stage_label_shows_song_position_and_stage():
+    assert (
+        app_mod.stage_label(0, 3, "First Love", "分離人聲中…")
+        == "第 1/3 首「First Love」：分離人聲中…"
+    )
+    assert app_mod.stage_label(2, 3, "歌", "完成") == "第 3/3 首「歌」：完成"
+
+
+def test_upload_status_before_any_upload():
+    assert "尚未上傳" in app_mod.upload_status_text([], [])
+    assert "尚未上傳" in app_mod.upload_status_text(None, [])
+
+
+def test_upload_status_when_songs_ready():
+    songs = [app_mod.Song("a", "a.mid", None, 10.0), app_mod.Song("b", "b.mid", None, 10.0)]
+    text = app_mod.upload_status_text(["a.mp3", "b.mp3"], songs)
+    assert "✅" in text and "2 首" in text and "生成" in text
+
+
+def test_upload_status_when_processing_failed():
+    text = app_mod.upload_status_text(["a.mp3"], [])
+    assert "❌" in text and "重新上傳" in text
+
+
+def test_processing_locks_generate_button_and_unlock_restores():
+    status, button = app_mod.lock_for_uploads(["a.mp3", "b.mp3"])
+    assert "處理中" in status and "2 首" in status
+    assert button["interactive"] is False and "處理中" in button["value"]
+    status, button = app_mod.unlock_after_uploads(["a.mp3"], [])
+    assert "❌" in status
+    assert button["interactive"] is True and button["value"] == app_mod.GENERATE_LABEL
+
+
+def test_upload_failure_says_so_even_when_older_songs_remain():
+    old = [app_mod.Song("a", "a.mid", None, 10.0)]
+    status, button = app_mod.unlock_after_upload_failure(old)
+    assert status.startswith("❌") and "1 首" in status
+    assert button["interactive"] is True and button["value"] == app_mod.GENERATE_LABEL
+    status, _ = app_mod.unlock_after_upload_failure([])
+    assert status.startswith("❌") and "上一次" not in status
+
+
+def test_lock_for_uploads_with_no_files_keeps_button_usable():
+    status, button = app_mod.lock_for_uploads([])
+    assert "尚未上傳" in status and button["interactive"] is True
+
+
+def test_generation_lock_and_unlock():
+    status, button = app_mod.lock_for_generation()
+    assert "生成中" in status and button["interactive"] is False
+    failed, button = app_mod.unlock_after_generation(status)
+    assert "❌" in failed and button["interactive"] is True
+    done, button = app_mod.unlock_after_generation("✅ 生成完成")
+    assert done == "✅ 生成完成" and button["value"] == app_mod.GENERATE_LABEL
+
+
+# ---------------------------------------------------------------- 有 ffmpeg 沒有 ffprobe
+
+
+def _path_with_ffmpeg_only(tmp_path, monkeypatch):
+    """模擬本專案的實際狀況：imageio-ffmpeg 只附 ffmpeg，沒有 ffprobe。"""
+    import sys
+
+    fake = tmp_path / "bin" / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+    fake.parent.mkdir()
+    fake.write_bytes(b"")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake.parent))
+
+
+def _write_wav(path):
+    import wave
+
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * 800)
+    return path
+
+
+def test_audio_preview_works_when_ffprobe_is_missing(tmp_path, monkeypatch):
+    """人聲分離把 ffmpeg 加進 PATH 之後，Gradio 會改用 ffprobe 檢查音檔；沒有 ffprobe 不能讓整個處理失敗。"""
+    import gradio as gr
+    from gradio import processing_utils
+
+    monkeypatch.setattr(processing_utils, "audio_is_playable", processing_utils.audio_is_playable)
+    wav = _write_wav(tmp_path / "preview.wav")
+    _path_with_ffmpeg_only(tmp_path, monkeypatch)
+    assert processing_utils.ffmpeg_installed()
+
+    app_mod.tolerate_missing_ffprobe()
+    assert processing_utils.audio_is_playable(str(wav)) is True
+    assert gr.Audio().postprocess(str(wav)) is not None
+
+
+def test_tolerate_missing_ffprobe_is_idempotent(monkeypatch):
+    from gradio import processing_utils
+
+    monkeypatch.setattr(processing_utils, "audio_is_playable", processing_utils.audio_is_playable)
+    app_mod.tolerate_missing_ffprobe()
+    once = processing_utils.audio_is_playable
+    app_mod.tolerate_missing_ffprobe()
+    assert processing_utils.audio_is_playable is once
