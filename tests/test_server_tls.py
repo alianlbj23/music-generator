@@ -84,3 +84,11 @@ def test_fingerprint_format(tmp_path):
 def test_rejects_public_address(tmp_path):
     with pytest.raises(InvalidInputError):
         tls.ensure_certificate("8.8.8.8", tmp_path)
+
+
+def test_regenerates_when_key_is_unusable(tmp_path):
+    cert_path, key_path = tls.ensure_certificate("192.168.1.20", tmp_path)
+    before = cert_path.read_bytes()
+    key_path.write_bytes(b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")
+    tls.ensure_certificate("192.168.1.20", tmp_path)
+    assert cert_path.read_bytes() != before

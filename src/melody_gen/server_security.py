@@ -9,14 +9,18 @@ import ipaddress
 import json
 import logging
 import os
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from argon2 import PasswordHasher
+from argon2 import PasswordHasher, extract_parameters
 from argon2.exceptions import Argon2Error, InvalidHashError
 
 from melody_gen.errors import InvalidInputError
@@ -30,7 +34,7 @@ MAX_PASSWORD_LEN = 256
 _LAN_NETWORKS = tuple(
     ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
-# 100.64.0.0/10（CGNAT）：Tailscale 等 VPN 使用的位址
+# 100.64.0.0/10（CGNAT）：Tailscale 等 VPN 使用的位址；不是公開可路由的位址
 _VPN_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
 _hasher = PasswordHasher()  # argon2id，使用函式庫的預設（RFC 9106 低記憶體設定）
@@ -139,8 +143,13 @@ def load_state(path: Path) -> ServerState:
     bind_address = data.get("bind_address", "")
     if not isinstance(password_hash, str) or not isinstance(bind_address, str):
         raise broken
-    if password_hash and not password_hash.startswith("$argon2"):
-        raise broken
+    if password_hash:
+        # 前綴正確但內容被截斷或改壞的雜湊，會讓所有登入都失敗卻沒有任何提示，所以啟動前就擋下
+        try:
+            extract_parameters(password_hash)
+        except (InvalidHashError, ValueError, TypeError):
+            raise broken from None
+    bind_address = bind_address.strip()
     if bind_address:
         try:
             classify_bind_address(bind_address)
@@ -149,18 +158,60 @@ def load_state(path: Path) -> ServerState:
     return ServerState(password_hash=password_hash, bind_address=bind_address)
 
 
+def restrict_to_owner(path: Path) -> bool:
+    """把檔案或資料夾的權限限制為只有目前使用者可存取；成功回傳 True，失敗只記 log。
+
+    POSIX 用 chmod（檔案 600、資料夾 700）。Windows 的 chmod 不會改 ACL，所以改用內建的
+    icacls 取消繼承，只保留目前使用者（和系統帳號）的權限。
+    """
+    try:
+        if os.name == "posix":
+            os.chmod(path, 0o700 if path.is_dir() else 0o600)
+            return True
+        icacls = shutil.which("icacls")
+        user = os.environ.get("USERNAME", "")
+        if not icacls or not user:
+            log.warning("無法限制 %s 的權限：找不到 icacls 或使用者名稱", path)
+            return False
+        domain = os.environ.get("USERDOMAIN", "")
+        account = f"{domain}\\{user}" if domain else user
+        inherit = "(OI)(CI)" if path.is_dir() else ""
+        proc = subprocess.run(
+            [
+                icacls, str(path), "/inheritance:r",
+                "/grant:r", f"{account}:{inherit}F",
+                "/grant:r", f"*S-1-5-18:{inherit}F",  # SYSTEM
+            ],
+            capture_output=True, text=True, timeout=15, check=False,
+        )  # fmt: skip
+        if proc.returncode != 0:
+            log.warning("限制 %s 的權限失敗（icacls 結束碼 %s）", path, proc.returncode)
+            return False
+        return True
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.warning("限制 %s 的權限失敗：%s", path, exc)
+        return False
+
+
+def ensure_private_dir(path: Path) -> None:
+    """建立只有目前使用者可存取的資料夾（已存在就不動，避免每次啟動都重設權限）。"""
+    if path.is_dir():
+        return
+    path.mkdir(parents=True)
+    restrict_to_owner(path)
+
+
 def save_state(state: ServerState, path: Path) -> None:
-    """原子寫入（先寫暫存檔再取代），POSIX 上權限設為只有擁有者可讀寫。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """原子寫入（先寫暫存檔再取代），並把檔案權限限制為只有目前使用者可讀寫。"""
+    ensure_private_dir(path.parent)
     fd, tmp_name = tempfile.mkstemp(prefix=".server-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(asdict(state), fh, indent=2)
-        if os.name == "posix":
-            os.chmod(tmp_name, 0o600)
+        restrict_to_owner(Path(tmp_name))
         os.replace(tmp_name, path)
-    except OSError:
-        Path(tmp_name).unlink(missing_ok=True)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)  # 暫存檔裡有密碼雜湊，失敗時不能留下
         raise
 
 
@@ -170,8 +221,8 @@ def save_state(state: ServerState, path: Path) -> None:
 class LoginThrottle:
     """連續登入失敗達到上限就鎖定，之後每錯一次鎖定時間加倍（有上限）；登入成功會歸零。
 
-    鎖定是「全域」的，不分來源 IP：Gradio 的登入函式拿不到連線來源。代價是有人亂猜密碼時，
-    其他人在鎖定期間也無法登入；對區網／VPN 內的少數使用者來說這個取捨可以接受。
+    鎖定解除後連續失敗次數不會歸零：再錯一次就會立刻重新鎖定，而且時間更長。
+    make_auth() 會替每個來源位址各建一個，所以亂猜密碼的裝置只會鎖住自己。
     """
 
     def __init__(
@@ -210,30 +261,80 @@ class LoginThrottle:
             self._locked_until = 0.0
 
 
+# ---------------------------------------------------------------- 來源位址
+
+# 目前這個請求的來源 IP；由 ClientAddressMiddleware 設定，登入函式讀取
+client_address: ContextVar[str] = ContextVar("melody_gen_client_address", default="")
+
+
+class ClientAddressMiddleware:
+    """純 ASGI middleware：把連線的來源 IP 放進 client_address，讓登入函式可以分開鎖定。
+
+    只看實際的 TCP 來源位址，不看 X-Forwarded-For 之類的標頭（那是 client 可以偽造的）。
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        client = scope.get("client") if scope.get("type") in ("http", "websocket") else None
+        token = client_address.set(str(client[0]) if client else "")
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            client_address.reset(token)
+
+
+# ---------------------------------------------------------------- Gradio 用的登入函式
+
+
 def _safe_name(username: object) -> str:
     """給 log 用：跳脫換行等控制字元並截短，避免偽造 log。"""
     return repr(str(username)[:32])
 
 
-def make_auth(password_hash: str, throttle: LoginThrottle) -> Callable[[str, str], bool]:
-    """建立 Gradio 的登入函式。帳號可以隨意填（只用來在 log 辨識），只檢查共用密碼。"""
+def make_auth(
+    password_hash: str,
+    new_throttle: Callable[[], LoginThrottle] = LoginThrottle,
+    client: Callable[[], str] = client_address.get,
+    max_clients: int = 1024,
+) -> Callable[[str, str], bool]:
+    """建立 Gradio 的登入函式。帳號可以隨意填（只用來在 log 辨識），只檢查共用密碼。
+
+    每個來源位址有自己的 LoginThrottle；拿不到來源位址時全部算在同一個。
+    最多追蹤 max_clients 個位址，超過時丟掉最久沒出現的。
+    """
+    throttles: OrderedDict[str, LoginThrottle] = OrderedDict()
+    # 整個「檢查鎖定 → 比對密碼 → 記錄結果」用同一把鎖，同時送出的多個請求無法一起通過檢查
+    guard = threading.Lock()
 
     def auth(username: str, password: str) -> bool:
         who = _safe_name(username)
-        remaining = throttle.locked_remaining()
-        if remaining > 0:
-            log.warning("登入被拒：鎖定中（還有 %.0f 秒），帳號 %s", remaining, who)
-            return False
-        if verify_password(password_hash, password):
-            throttle.record_success()
-            log.info("登入成功：帳號 %s", who)
-            return True
-        throttle.record_failure()
-        locked = throttle.locked_remaining()
+        source = client() or "unknown"
+        with guard:
+            throttle = throttles.get(source)
+            if throttle is None:
+                throttle = throttles[source] = new_throttle()
+                while len(throttles) > max_clients:
+                    throttles.popitem(last=False)
+            throttles.move_to_end(source)
+            remaining = throttle.locked_remaining()
+            if remaining > 0:
+                log.warning("登入被拒：%s 鎖定中（還有 %.0f 秒），帳號 %s", source, remaining, who)
+                return False
+            if verify_password(password_hash, password):
+                throttles.pop(source, None)
+                log.info("登入成功：來源 %s，帳號 %s", source, who)
+                return True
+            throttle.record_failure()
+            locked = throttle.locked_remaining()
         if locked > 0:
-            log.warning("登入失敗：帳號 %s；連續失敗過多，鎖定 %.0f 秒", who, locked)
+            log.warning(
+                "登入失敗：來源 %s，帳號 %s；連續失敗過多，鎖定 %.0f 秒", source, who, locked
+            )
         else:
-            log.warning("登入失敗：帳號 %s", who)
+            log.warning("登入失敗：來源 %s，帳號 %s", source, who)
         return False
 
+    auth.throttles = throttles  # 給測試檢查用
     return auth

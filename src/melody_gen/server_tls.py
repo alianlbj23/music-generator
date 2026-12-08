@@ -13,11 +13,12 @@ import os
 from pathlib import Path
 
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from melody_gen.server_security import classify_bind_address
+from melody_gen.server_security import classify_bind_address, ensure_private_dir, restrict_to_owner
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ def _is_usable(
         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
         key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
         san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    except (OSError, ValueError, TypeError, x509.ExtensionNotFound):
+    except (OSError, ValueError, TypeError, UnsupportedAlgorithm, x509.ExtensionNotFound):
         return False
     same_key = key.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
@@ -59,6 +60,7 @@ def _write_private(path: Path, data: bytes) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
+    restrict_to_owner(path)  # Windows 上 0o600 沒有作用，另外用 ACL 限制
 
 
 def ensure_certificate(
@@ -77,7 +79,7 @@ def ensure_certificate(
     if _is_usable(cert_path, key_path, ip, now):
         return cert_path, key_path
 
-    tls_dir.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(tls_dir)
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"melody-gen {ip}")])
     sans = [x509.IPAddress(ip), x509.DNSName("localhost")]

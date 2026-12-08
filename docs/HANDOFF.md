@@ -178,6 +178,8 @@ cd C:\melody-gen
 | pre-commit 擋下 commit：「files were modified by this hook」 | ruff format 自動改了檔案，重新 `git add` 後再 commit 即可。 |
 | 合成音檔轉譜時整段漏抓 | YourMT3+ 對純正弦波或鋸齒波的反應很差。測試用 GM 53「Voice Oohs」渲染的合成人聲比較好。 |
 | 合成音檔走完整流程時「轉譜結果沒有任何音符」 | 人聲分離模型會把 SoundFont 的「Voice Oohs」整段判成非人聲，`vocals.wav` 全是 0。上一列的做法只適用於直接呼叫 YourMT3；要測「分離 + 轉譜」請用真人聲音或語音引擎合成的聲音。 |
+| 伺服器模式啟動了，但其他裝置連不上 | Windows 防火牆對 uv 的 `cpython-3.11…\python.exe` 留下了「封鎖」規則（防火牆詢問視窗被取消或沒人按時會這樣）。到「允許應用程式通過防火牆」把它改成允許私人網路。伺服器本身可以用本機的 `curl -k https://<綁定位址>:7860/` 確認有在監聽。 |
+| Gradio 的登入函式拿不到來源 IP | `launch(auth=fn)` 只傳帳號和密碼。伺服器模式用 `app_kwargs={"middleware": [...]}` 加一層純 ASGI middleware，把來源 IP 放進 ContextVar（`server_security.client_address`）。Gradio 的 `/login` 是同步呼叫登入函式，所以讀得到。升級 Gradio 後要重新確認這一點。 |
 | 下載小檔案時顯示「100%（0.0 / 0.0 MB）」 | 只是進度文字的顯示問題（例如音色庫的授權檔），檔案有正常下載。尚未修正。 |
 
 ---

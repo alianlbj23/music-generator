@@ -118,3 +118,84 @@ def test_cli_status_returns_1_when_not_ready(paths, capsys):
 def test_cli_run_without_setup_explains_and_fails(paths, capsys):
     assert server_mode.main(["run"]) == 1
     assert "密碼" in capsys.readouterr().out
+
+
+def test_launch_kwargs_harden_gradio(paths, good_hash):
+    state = sec.ServerState(password_hash=good_hash, bind_address="192.168.1.20")
+    kw = server_mode.build_launch_kwargs(ServerConfig(https=False), state)
+    assert kw["enable_monitoring"] is False
+    assert kw["show_error"] is False
+    middleware = kw["app_kwargs"]["middleware"]
+    assert any(m.cls is sec.ClientAddressMiddleware for m in middleware)
+
+
+def test_app_main_passes_server_settings_to_launch(paths, good_hash, monkeypatch):
+    from melody_gen import app
+
+    sec.save_state(
+        sec.ServerState(password_hash=good_hash, bind_address="192.168.1.20"),
+        server_mode.STATE_PATH,
+    )
+    captured = {}
+
+    class FakeDemo:
+        def queue(self, **kwargs):
+            return self
+
+        def launch(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(app, "build_ui", lambda: FakeDemo())
+    monkeypatch.setattr(app, "_setup_logging", lambda: None)
+    app.main(["--server"])
+    assert captured["server_name"] == "192.168.1.20"
+    assert captured["auth"]("x", GOOD_PASSWORD) is True
+    assert captured["allowed_paths"] == [str(app.SESSIONS_DIR)]
+    assert "ssl_certfile" in captured and captured["share"] is False
+    assert captured["show_error"] is False
+
+
+def test_app_main_local_mode_stays_on_loopback(monkeypatch):
+    from melody_gen import app
+
+    captured = {}
+
+    class FakeDemo:
+        def queue(self, **kwargs):
+            return self
+
+        def launch(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(app, "build_ui", lambda: FakeDemo())
+    monkeypatch.setattr(app, "_setup_logging", lambda: None)
+    app.main(["--port", "7999"])
+    assert captured["server_name"] == "127.0.0.1" and captured["server_port"] == 7999
+    assert "auth" not in captured
+    assert captured["allowed_paths"] == [str(app.SESSIONS_DIR)]
+
+
+def test_app_main_rejects_port_flag_in_server_mode(paths, monkeypatch):
+    from melody_gen import app
+
+    monkeypatch.setattr(app, "_setup_logging", lambda: None)
+    with pytest.raises(SystemExit):
+        app.main(["--server", "--port", "7999"])
+
+
+def test_session_dir_names_are_unguessable(tmp_path, monkeypatch):
+    from melody_gen import app
+
+    monkeypatch.setattr(app, "SESSIONS_DIR", tmp_path)
+    a, b = app._session_dir(), app._session_dir()
+    assert a != b
+    assert len(a.name.rsplit("-", 1)[-1]) >= 32  # 至少 128 bits 的隨機字串
+
+
+def test_cli_run_handles_ctrl_c(paths, monkeypatch, capsys):
+    def interrupted():
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(server_mode, "run_server", interrupted)
+    assert server_mode.main(["run"]) == 0
+    assert "已停止" in capsys.readouterr().out

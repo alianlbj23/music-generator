@@ -10,8 +10,8 @@ import argparse
 import logging
 import math
 import random
+import secrets
 import time
-import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
@@ -98,7 +98,8 @@ def classify_upload(path: str) -> str:
 
 
 def _session_dir() -> Path:
-    d = SESSIONS_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    # 資料夾名稱帶 128 bits 的隨機字串：伺服器模式下其他登入者無法猜到別人的結果路徑
+    d = SESSIONS_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(16)}"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -396,21 +397,25 @@ def main(argv: Sequence[str] | None = None) -> None:
         from melody_gen.server_mode import STATE_PATH, build_launch_kwargs
         from melody_gen.server_security import load_state
 
+        if args.port is not None:
+            raise SystemExit("❌ 伺服器模式的連線埠請在 config.local.toml 的 [server] port 設定")
         try:
-            network = build_launch_kwargs(load_config().server, load_state(STATE_PATH))
+            launch_kwargs = build_launch_kwargs(load_config().server, load_state(STATE_PATH))
         except UserFacingError as exc:
             raise SystemExit(f"❌ {exc}") from exc
-        log.info("以伺服器模式啟動：%s:%s", network["server_name"], network["server_port"])
+        log.info(
+            "以伺服器模式啟動：%s:%s", launch_kwargs["server_name"], launch_kwargs["server_port"]
+        )
     else:
-        network = {"server_name": "127.0.0.1", "server_port": args.port}  # 只綁本機
+        # 只綁本機
+        launch_kwargs = {"server_name": "127.0.0.1", "server_port": args.port, "show_error": True}
     demo = build_ui()
     demo.queue(default_concurrency_limit=1).launch(
         inbrowser=args.inbrowser,
         theme=gr.themes.Soft(primary_hue="orange", secondary_hue="amber"),
         # 只開放生成結果的資料夾：log、轉譜快取等其他 outputs 內容不能經由介面讀取
         allowed_paths=[str(SESSIONS_DIR)],
-        show_error=True,
-        **network,
+        **launch_kwargs,
     )
 
 

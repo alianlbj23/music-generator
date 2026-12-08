@@ -215,13 +215,13 @@ def good_hash():
 
 
 def test_auth_accepts_correct_password_any_username(good_hash):
-    auth = sec.make_auth(good_hash, _throttle(FakeClock()))
+    auth = sec.make_auth(good_hash, lambda: _throttle(FakeClock()))
     assert auth("alice", GOOD_PASSWORD) is True
     assert auth("", GOOD_PASSWORD) is True
 
 
 def test_auth_rejects_wrong_or_malformed_input(good_hash):
-    auth = sec.make_auth(good_hash, _throttle(FakeClock()))
+    auth = sec.make_auth(good_hash, lambda: _throttle(FakeClock()))
     assert auth("alice", "wrong password") is False
     assert auth("alice", "") is False
     assert auth("alice", None) is False
@@ -230,7 +230,7 @@ def test_auth_rejects_wrong_or_malformed_input(good_hash):
 
 def test_auth_locks_out_even_the_correct_password_then_recovers(good_hash):
     clock = FakeClock()
-    auth = sec.make_auth(good_hash, _throttle(clock))
+    auth = sec.make_auth(good_hash, lambda: _throttle(clock))
     for _ in range(3):
         assert auth("mallory", "guess guess guess") is False
     assert auth("alice", GOOD_PASSWORD) is False  # 鎖定中
@@ -239,7 +239,7 @@ def test_auth_locks_out_even_the_correct_password_then_recovers(good_hash):
 
 
 def test_auth_log_never_contains_password_and_escapes_username(good_hash, caplog):
-    auth = sec.make_auth(good_hash, _throttle(FakeClock()))
+    auth = sec.make_auth(good_hash, lambda: _throttle(FakeClock()))
     with caplog.at_level(logging.INFO, logger="melody_gen.server_security"):
         auth("evil\nINFO fake log line", "my-secret-guess")
         auth("alice", GOOD_PASSWORD)
@@ -248,3 +248,157 @@ def test_auth_log_never_contains_password_and_escapes_username(good_hash, caplog
     assert GOOD_PASSWORD not in text
     assert "evil\nINFO" not in text  # 換行被跳脫，無法偽造 log
     assert "登入失敗" in text and "登入成功" in text
+
+
+def test_throttle_relocks_on_first_failure_after_lock_expires():
+    clock = FakeClock()
+    t = _throttle(clock)
+    for _ in range(3):
+        t.record_failure()
+    clock.now += 31
+    assert t.locked_remaining() == 0
+    t.record_failure()
+    assert t.locked_remaining() == pytest.approx(60)
+
+
+# ---------------------------------------------------------------- 依來源位址分開鎖定
+
+
+def test_lockout_is_per_client_address(good_hash):
+    clock = FakeClock()
+    who = {"addr": "192.168.1.66"}
+    auth = sec.make_auth(good_hash, lambda: _throttle(clock), client=lambda: who["addr"])
+    for _ in range(3):
+        assert auth("mallory", "guess guess guess") is False
+    assert auth("mallory", GOOD_PASSWORD) is False  # 亂猜的那台被鎖
+    who["addr"] = "192.168.1.20"
+    assert auth("alice", GOOD_PASSWORD) is True  # 其他裝置不受影響
+    who["addr"] = "192.168.1.66"
+    assert auth("mallory", GOOD_PASSWORD) is False  # 別人登入成功不會幫它解鎖
+
+
+def test_unknown_client_address_shares_one_bucket(good_hash):
+    clock = FakeClock()
+    auth = sec.make_auth(good_hash, lambda: _throttle(clock), client=lambda: "")
+    for _ in range(3):
+        auth("x", "guess guess guess")
+    assert auth("x", GOOD_PASSWORD) is False
+
+
+def test_tracked_addresses_are_bounded(good_hash):
+    clock = FakeClock()
+    who = {"addr": ""}
+    auth = sec.make_auth(
+        good_hash, lambda: _throttle(clock), client=lambda: who["addr"], max_clients=4
+    )
+    for i in range(50):
+        who["addr"] = f"10.0.0.{i}"
+        auth("x", "guess guess guess")
+    assert len(auth.throttles) <= 4
+
+
+def test_log_includes_client_address(good_hash, caplog):
+    auth = sec.make_auth(good_hash, lambda: _throttle(FakeClock()), client=lambda: "10.0.0.9")
+    with caplog.at_level(logging.INFO, logger="melody_gen.server_security"):
+        auth("alice", "wrong wrong wrong")
+    assert "10.0.0.9" in caplog.text
+
+
+def test_concurrent_wrong_guesses_cannot_exceed_limit(good_hash):
+    import threading
+
+    clock = FakeClock()
+    verified = []
+    real_verify = sec.verify_password
+
+    def counting_verify(h, pw):
+        verified.append(pw)
+        return real_verify(h, pw)
+
+    auth = sec.make_auth(good_hash, lambda: _throttle(clock), client=lambda: "10.0.0.9")
+    import unittest.mock
+
+    with unittest.mock.patch.object(sec, "verify_password", counting_verify):
+        threads = [
+            threading.Thread(target=auth, args=("m", f"guess-number-{i:03d}")) for i in range(12)
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=60)
+    assert len(verified) == 3  # 上限是 3 次，其餘在鎖定檢查就被拒，不會真的去比對密碼
+
+
+def test_client_address_middleware_sets_and_resets_context():
+    import asyncio
+
+    seen = []
+
+    async def inner(scope, receive, send):
+        seen.append(sec.client_address.get())
+
+    mw = sec.ClientAddressMiddleware(inner)
+    asyncio.run(mw({"type": "http", "client": ("192.168.1.77", 5555)}, None, None))
+    asyncio.run(mw({"type": "http", "client": None}, None, None))
+    asyncio.run(mw({"type": "lifespan"}, None, None))
+    assert seen == ["192.168.1.77", "", ""]
+    assert sec.client_address.get() == ""
+
+
+# ---------------------------------------------------------------- 設定檔的額外檢查
+
+
+def test_state_with_truncated_hash_is_rejected(tmp_path):
+    path = tmp_path / "server.json"
+    good = sec.hash_password(GOOD_PASSWORD)
+    path.write_text(json.dumps({"password_hash": good[:40]}), encoding="utf-8")
+    with pytest.raises(InvalidInputError, match="server.json"):
+        sec.load_state(path)
+
+
+def test_state_bind_address_is_normalised(tmp_path):
+    path = tmp_path / "server.json"
+    path.write_text(json.dumps({"bind_address": " 192.168.1.5 "}), encoding="utf-8")
+    assert sec.load_state(path).bind_address == "192.168.1.5"
+
+
+def test_save_state_leaves_no_temp_file_when_writing_fails(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("disk exploded")
+
+    monkeypatch.setattr(sec.json, "dump", boom)
+    with pytest.raises(RuntimeError):
+        sec.save_state(sec.ServerState(bind_address="10.0.0.5"), tmp_path / "server.json")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_restrict_to_owner_on_windows_calls_icacls(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+
+        class R:
+            returncode = 0
+            stdout = stderr = ""
+
+        return R()
+
+    monkeypatch.setattr(sec.os, "name", "nt")
+    monkeypatch.setattr(sec.shutil, "which", lambda name: r"C:\Windows\System32\icacls.exe")
+    monkeypatch.setattr(sec.subprocess, "run", fake_run)
+    monkeypatch.setenv("USERNAME", "alice")
+    monkeypatch.setenv("USERDOMAIN", "PC")
+    target = tmp_path / "secret.json"
+    target.write_text("x", encoding="utf-8")
+    assert sec.restrict_to_owner(target) is True
+    cmd, kwargs = calls[0]
+    assert cmd[1] == str(target) and "/inheritance:r" in cmd
+    assert any(arg.startswith("PC\\alice:") or arg.startswith("PC\alice:") for arg in cmd)
+    assert kwargs.get("timeout") and kwargs.get("shell") is not True
+
+
+def test_restrict_to_owner_reports_failure_without_raising(tmp_path, monkeypatch):
+    monkeypatch.setattr(sec.os, "name", "nt")
+    monkeypatch.setattr(sec.shutil, "which", lambda name: None)
+    assert sec.restrict_to_owner(tmp_path) is False

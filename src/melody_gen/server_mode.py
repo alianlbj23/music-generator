@@ -20,10 +20,12 @@ import sys
 from collections.abc import Sequence
 from dataclasses import replace
 
+from starlette.middleware import Middleware
+
 from melody_gen.config import PROJECT_ROOT, ServerConfig, load_config
 from melody_gen.errors import ProcessingError, UserFacingError
 from melody_gen.server_security import (
-    LoginThrottle,
+    ClientAddressMiddleware,
     ServerState,
     classify_bind_address,
     filter_bindable,
@@ -39,7 +41,7 @@ log = logging.getLogger(__name__)
 STATE_PATH = PROJECT_ROOT / "data" / "server.json"
 TLS_DIR = PROJECT_ROOT / "data" / "tls"
 
-KIND_LABELS = {"lan": "區域網路", "vpn": "VPN（Tailscale 等）", "loopback": "本機"}
+KIND_LABELS = {"lan": "區域網路", "vpn": "VPN／100.64.x.x，例如 Tailscale", "loopback": "本機"}
 AUTH_MESSAGE = "請輸入主機管理者提供的密碼。帳號可以隨意填寫，只用來在紀錄中辨識是誰登入。"
 _CMD_TIMEOUT_SEC = 5
 
@@ -50,6 +52,7 @@ _CMD_TIMEOUT_SEC = 5
 def detect_addresses() -> list[tuple[str, str]]:
     """偵測這台電腦上可以綁定的 IPv4 位址，回傳 [(位址, "lan"/"vpn")]。"""
     found: list[str] = []
+    # 查的是本機自己的主機名稱，不經過網路；getaddrinfo 本身沒有 timeout 參數
     try:
         found += [ai[4][0] for ai in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
     except OSError as exc:
@@ -112,9 +115,15 @@ def build_launch_kwargs(cfg: ServerConfig, state: ServerState) -> dict:
         "server_name": state.bind_address,
         "server_port": cfg.port,
         "share": False,  # 不使用 Gradio 的公開分享連結
-        "auth": make_auth(state.password_hash, LoginThrottle()),
+        "auth": make_auth(state.password_hash),
         "auth_message": AUTH_MESSAGE,
         "max_file_size": cfg.max_upload_mb * 1024 * 1024,
+        # 讓登入函式知道來源 IP，才能依來源分開鎖定
+        "app_kwargs": {"middleware": [Middleware(ClientAddressMiddleware)]},
+        # 用不到的 Gradio 功能（監控頁面）關掉，減少不需登入就能碰到的路由
+        "enable_monitoring": False,
+        # 未預期的例外只顯示一般訊息；專案自己的中文錯誤（gr.Error）不受影響
+        "show_error": False,
     }
     if cfg.https:
         from melody_gen.server_tls import ensure_certificate
@@ -231,6 +240,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "set-password":
             return _cmd_set_password()
         run_server()
+        return 0
+    except KeyboardInterrupt:
+        print("\n伺服器已停止。")
         return 0
     except UserFacingError as exc:
         print(f"❌ {exc}")
