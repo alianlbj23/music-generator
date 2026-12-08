@@ -47,10 +47,20 @@ class UpdateConfig:
 
 
 @dataclass(frozen=True)
+class ServerConfig:
+    """伺服器模式（讓區網／VPN 內的其他裝置用瀏覽器連線）。"""
+
+    port: int = 7860
+    https: bool = True
+    max_upload_mb: int = 200
+
+
+@dataclass(frozen=True)
 class Config:
     similarity: SimilarityConfig
     generation: GenerationConfig
     update: UpdateConfig
+    server: ServerConfig = ServerConfig()
 
 
 def _build(cls, raw: object, section: str):
@@ -67,7 +77,8 @@ def _build(cls, raw: object, section: str):
         expected = type(f.default)
         if expected is float and isinstance(value, int) and not isinstance(value, bool):
             value = float(value)
-        if not isinstance(value, expected) or isinstance(value, bool):
+        # bool 是 int 的子類別：只有欄位本身是 bool 時才接受 true／false
+        if not isinstance(value, expected) or (isinstance(value, bool) and expected is not bool):
             raise InvalidInputError(
                 f"config.toml 的 [{section}] {f.name} 應該是 {expected.__name__}，現在是 {value!r}"
             )
@@ -80,6 +91,7 @@ def parse_config(data: dict) -> Config:
         similarity=_build(SimilarityConfig, data.get("similarity"), "similarity"),
         generation=_build(GenerationConfig, data.get("generation"), "generation"),
         update=_build(UpdateConfig, data.get("update"), "update"),
+        server=_build(ServerConfig, data.get("server"), "server"),
     )
     s = cfg.similarity
     if not 0.0 < s.warn_threshold <= 1.0:
@@ -99,6 +111,11 @@ def parse_config(data: dict) -> Config:
         raise InvalidInputError("config.toml 的 max_seed_sec 必須大於 0 且不超過 60 秒")
     if not 0 <= g.min_pitch < g.max_pitch <= 127:
         raise InvalidInputError("config.toml 的 min_pitch / max_pitch 必須在 0～127 且 min < max")
+    srv = cfg.server
+    if not 1024 <= srv.port <= 65535:
+        raise InvalidInputError("config.toml 的 [server] port 必須介於 1024 到 65535")
+    if not 1 <= srv.max_upload_mb <= 2048:
+        raise InvalidInputError("config.toml 的 [server] max_upload_mb 必須介於 1 到 2048")
     return cfg
 
 

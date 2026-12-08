@@ -130,7 +130,11 @@ cd C:\melody-gen
 | `transcribe.py` | 音檔 → 單旋律 MIDI（快取、呼叫 YourMT3 子程序） |
 | `app.py` | Gradio 介面、把錯誤轉成中文、log 寫到 `outputs\logs\app.log` |
 | `updater.py` | 檢查 GitHub Releases、`update_project`（git pull + uv sync） |
+| `server_security.py` | 伺服器模式的資安邏輯：綁定位址檢查、argon2 密碼、登入鎖定、`data/server.json` 讀寫 |
+| `server_tls.py` | 自簽 HTTPS 憑證（`data/tls/`）與指紋 |
+| `server_mode.py` | 組出 Gradio `launch()` 參數、偵測位址；也是 `server.sh` 呼叫的指令（`status`／`set-password`／`run`…） |
 | `scripts\menu.py` 等 | 互動選單（questionary） |
+| `scripts\server.py`、`server.sh` | 伺服器模式選單：前者用 questionary（start.bat 選單 6），後者用 bash `select`（只有終端機的 Linux 主機） |
 | `scripts\yourmt3_runner.py` | **GPL-3.0**，只在 YourMT3 環境裡執行 |
 | `scripts\hooks\` | pre-commit 用的檢查（只用標準函式庫） |
 | `scripts\bat_messages\` | start.bat 用的中文訊息 |
@@ -174,6 +178,8 @@ cd C:\melody-gen
 | pre-commit 擋下 commit：「files were modified by this hook」 | ruff format 自動改了檔案，重新 `git add` 後再 commit 即可。 |
 | 合成音檔轉譜時整段漏抓 | YourMT3+ 對純正弦波或鋸齒波的反應很差。測試用 GM 53「Voice Oohs」渲染的合成人聲比較好。 |
 | 合成音檔走完整流程時「轉譜結果沒有任何音符」 | 人聲分離模型會把 SoundFont 的「Voice Oohs」整段判成非人聲，`vocals.wav` 全是 0。上一列的做法只適用於直接呼叫 YourMT3；要測「分離 + 轉譜」請用真人聲音或語音引擎合成的聲音。 |
+| 伺服器模式啟動了，但其他裝置連不上 | Windows 防火牆對 uv 的 `cpython-3.11…\python.exe` 留下了「封鎖」規則（防火牆詢問視窗被取消或沒人按時會這樣）。到「允許應用程式通過防火牆」把它改成允許私人網路。伺服器本身可以用本機的 `curl -k https://<綁定位址>:7860/` 確認有在監聽。 |
+| Gradio 的登入函式拿不到來源 IP | `launch(auth=fn)` 只傳帳號和密碼。伺服器模式用 `app_kwargs={"middleware": [...]}` 加一層純 ASGI middleware，把來源 IP 放進 ContextVar（`server_security.client_address`）。Gradio 的 `/login` 是同步呼叫登入函式，所以讀得到。升級 Gradio 後要重新確認這一點。 |
 | 下載小檔案時顯示「100%（0.0 / 0.0 MB）」 | 只是進度文字的顯示問題（例如音色庫的授權檔），檔案有正常下載。尚未修正。 |
 
 ---

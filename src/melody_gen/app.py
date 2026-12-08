@@ -1,6 +1,7 @@
 """旋律生成器的 Gradio 介面。
 
 啟動：uv run python -m melody_gen.app [--inbrowser]（只綁 127.0.0.1）
+伺服器模式（區網／VPN、需登入）請從選單或 server.sh 啟動，見 melody_gen.server_mode。
 """
 
 from __future__ import annotations
@@ -9,8 +10,8 @@ import argparse
 import logging
 import math
 import random
+import secrets
 import time
-import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
@@ -30,6 +31,7 @@ MAX_CANDIDATES = 5
 MIDI_SUFFIXES = {".mid", ".midi"}
 AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg"}
 LOG_PATH = OUTPUTS_DIR / "logs" / "app.log"
+SESSIONS_DIR = OUTPUTS_DIR / "sessions"
 
 
 @dataclass
@@ -96,7 +98,8 @@ def classify_upload(path: str) -> str:
 
 
 def _session_dir() -> Path:
-    d = OUTPUTS_DIR / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    # 資料夾名稱帶 128 bits 的隨機字串：伺服器模式下其他登入者無法猜到別人的結果路徑
+    d = SESSIONS_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(16)}"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -383,16 +386,36 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="旋律生成器介面")
     parser.add_argument("--inbrowser", action="store_true", help="啟動後自動開瀏覽器")
     parser.add_argument("--port", type=int, default=None)
+    parser.add_argument(
+        "--server",
+        action="store_true",
+        help="伺服器模式：綁定區網／VPN 位址並要求登入（設定見 melody_gen.server_mode）",
+    )
     args = parser.parse_args(argv)
     _setup_logging()
+    if args.server:
+        from melody_gen.server_mode import STATE_PATH, build_launch_kwargs
+        from melody_gen.server_security import load_state
+
+        if args.port is not None:
+            raise SystemExit("❌ 伺服器模式的連線埠請在 config.local.toml 的 [server] port 設定")
+        try:
+            launch_kwargs = build_launch_kwargs(load_config().server, load_state(STATE_PATH))
+        except UserFacingError as exc:
+            raise SystemExit(f"❌ {exc}") from exc
+        log.info(
+            "以伺服器模式啟動：%s:%s", launch_kwargs["server_name"], launch_kwargs["server_port"]
+        )
+    else:
+        # 只綁本機
+        launch_kwargs = {"server_name": "127.0.0.1", "server_port": args.port, "show_error": True}
     demo = build_ui()
     demo.queue(default_concurrency_limit=1).launch(
-        server_name="127.0.0.1",  # 只綁本機
-        server_port=args.port,
         inbrowser=args.inbrowser,
         theme=gr.themes.Soft(primary_hue="orange", secondary_hue="amber"),
-        allowed_paths=[str(OUTPUTS_DIR)],
-        show_error=True,
+        # 只開放生成結果的資料夾：log、轉譜快取等其他 outputs 內容不能經由介面讀取
+        allowed_paths=[str(SESSIONS_DIR)],
+        **launch_kwargs,
     )
 
 

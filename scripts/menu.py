@@ -20,6 +20,7 @@ CHOICES = {
     "3. 檢查環境": "check",
     "4. 安裝／修復音訊工具": "audio",
     "5. 安裝／修復轉譜工具": "yourmt3",
+    "6. 伺服器模式（讓其他裝置用瀏覽器連線）": "server",
     "0. 離開": "exit",
 }
 
@@ -74,6 +75,8 @@ def main() -> int:
             _run_python([str(SCRIPTS / "setup_audio.py")])
         elif action == "yourmt3":
             _run_python([str(SCRIPTS / "setup_yourmt3.py")])
+        elif action == "server":
+            _run_python([str(SCRIPTS / "server.py")])
         print()
 
 
