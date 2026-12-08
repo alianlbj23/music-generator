@@ -100,3 +100,16 @@ def test_server_section_is_read():
 def test_invalid_server_config_raises_chinese_error(data):
     with pytest.raises(ValueError, match="config.toml"):
         parse_config(data)
+
+
+def test_generation_quality_defaults():
+    g = parse_config({}).generation
+    assert g.top_p == 0.90
+    assert g.oversample == 3
+    assert g.align_keys is True
+
+
+@pytest.mark.parametrize("gen", [{"oversample": 0}, {"oversample": 6}, {"align_keys": "yes"}])
+def test_generation_quality_settings_are_validated(gen):
+    with pytest.raises(ValueError, match="config.toml"):
+        parse_config({"generation": gen})

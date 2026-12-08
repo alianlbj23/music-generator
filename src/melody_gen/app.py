@@ -249,12 +249,12 @@ def process_uploads(files, progress=gr.Progress()):
 
 
 def default_seed_length(n_songs: int, gen_length: float, max_seed: float) -> float:
-    """預設種子長度：最多 10 秒，且所有種子加上預設生成長度不超過模型上限。"""
+    """預設種子長度：最多 15 秒（給模型多一點前文），且所有種子加上預設生成長度不超過模型上限。"""
     from melody_gen.generate import MAX_TOTAL_SEC, SEED_GAP_SEC
 
     budget = MAX_TOTAL_SEC - gen_length - SEED_GAP_SEC * n_songs
     per_song = math.floor(budget / max(n_songs, 1) * 2) / 2  # 取到 0.5 秒
-    return max(1.0, min(10.0, max_seed, per_song))
+    return max(1.0, min(15.0, max_seed, per_song))
 
 
 def unique_name(name: str, taken: set[str]) -> str:
@@ -357,7 +357,8 @@ def _song_row_updates(songs: list[Song]):
 
 # progress 必須放在 *seed_ranges 前面（位置參數），Gradio 才會注入進度條並追蹤 AMT 的 tqdm
 def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress=gr.Progress(track_tqdm=True), *seed_ranges):  # fmt: skip
-    from melody_gen.generate import generate, load_seed
+    from melody_gen.generate import MAX_DRAFTS, generate, load_seed
+    from melody_gen.key import align_seeds, describe_shifts
     from melody_gen.pianoroll import plot_pianoroll
     from melody_gen.similarity import compare
 
@@ -374,6 +375,13 @@ def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress=g
                 raise InvalidInputError(f"請填寫「{s.name}」的種子起點和長度")
             seeds.append(load_seed(s.melody_midi, float(start), float(length), name=s.name))
 
+        key_note = ""
+        if cfg.generation.align_keys:
+            seeds, shifts = align_seeds(seeds)
+            key_note = describe_shifts([s.name for s in songs], shifts)
+            if key_note:
+                log.info("種子移調：%s", shifts)
+
         work = _session_dir()
         progress(0.02, desc="載入模型（第一次會下載，請稍候）")
 
@@ -386,6 +394,7 @@ def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress=g
             top_p=float(top_p),
             seed=seed_value,
             n_candidates=n_candidates,
+            oversample=cfg.generation.oversample,
             out_dir=work,
             progress=gen_progress,
         )
@@ -420,8 +429,13 @@ def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress=g
             ]
         progress(1.0, desc="完成")
         log.info("生成完成：%s（seed=%s）", work, seed_value)
+        drafts = min(n_candidates * cfg.generation.oversample, MAX_DRAFTS)
+        picked = (
+            f"（從 {drafts} 段裡自動挑出的 {n_candidates} 段）" if drafts > n_candidates else ""
+        )
         return [
-            f"✅ 生成完成，結果在下面的「④ 結果」。亂數種子：{seed_value}（填入「進階設定」可重現同樣結果）",
+            f"✅ 生成完成，結果在下面的「④ 結果」{picked}。{key_note}"
+            f"亂數種子：{seed_value}（填入「進階設定」可重現同樣結果）",
             *outputs,
         ]
     except gr.Error:
