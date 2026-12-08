@@ -38,6 +38,8 @@ LINUX_DEB_PACKAGES = [
     "libpipewire-0.3-0t64",
     "libjack-jackd2-0",
     "libspa-0.2-modules",
+    # 桌面版 Ubuntu 通常已內建；沒有圖形介面的伺服器（例如 GX10）上沒有，fluidsynth 會啟動失敗
+    "libsdl2-2.0-0",
 ]
 
 # SoundFont：GeneralUser GS v2.0.3（S. Christian Collins），免費授權，可用於商業用途
@@ -69,6 +71,40 @@ def install_fluidsynth_windows() -> None:
             zf.extractall(FLUIDSYNTH_DIR)
 
 
+def download_targets(packages: list[str], madison_output: str) -> list[str]:
+    """決定每個套件要下載哪個版本（`套件=版本`）。
+
+    Ubuntu 的預設候選版本可能來自 ESM（Ubuntu Pro）套件庫，沒有訂閱時下載會回 401。
+    這裡依 `apt-cache madison` 的輸出（新的版本在前），選第一個不是來自 ESM 的版本；
+    查不到或只有 ESM 版本的套件維持原樣，交給 apt 自己決定。
+    """
+    chosen: dict[str, str] = {}
+    for line in madison_output.splitlines():
+        parts = [x.strip() for x in line.split("|")]
+        if len(parts) != 3 or not all(parts):
+            continue
+        name, version, source = parts
+        if "esm.ubuntu.com" in source:
+            continue
+        chosen.setdefault(name, version)
+    return [f"{p}={chosen[p]}" if p in chosen else p for p in packages]
+
+
+def _madison(packages: list[str]) -> str:
+    apt_cache = shutil.which("apt-cache")
+    if not apt_cache:
+        return ""
+    try:
+        proc = subprocess.run(
+            [apt_cache, "madison", *packages],
+            capture_output=True, text=True, timeout=CMD_TIMEOUT_SEC, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"  （查不到套件版本清單，改用 apt 的預設版本：{exc}）")
+        return ""
+    return proc.stdout if proc.returncode == 0 else ""
+
+
 def install_fluidsynth_linux() -> None:
     apt_get = shutil.which("apt-get")
     dpkg = shutil.which("dpkg")
@@ -79,7 +115,7 @@ def install_fluidsynth_linux() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         print("  用 apt-get download 下載套件（不需要 sudo）…")
         subprocess.run(
-            [apt_get, "download", *LINUX_DEB_PACKAGES],
+            [apt_get, "download", *download_targets(LINUX_DEB_PACKAGES, _madison(LINUX_DEB_PACKAGES))],
             cwd=tmp, check=True, timeout=CMD_TIMEOUT_SEC,
         )  # fmt: skip
         if FLUIDSYNTH_DIR.exists():
