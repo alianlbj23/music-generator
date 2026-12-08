@@ -25,6 +25,7 @@
 ## 系統需求
 
 - Windows 10/11（64 位元）。Linux x86_64 也可以使用。
+- Linux ARM64 的 NVIDIA 主機也可以使用（已在 ASUS GX10／NVIDIA GB10、Ubuntu 24.04 上實測），用 `bash server.sh` 啟動。這類主機會自動改裝 CUDA 13 版的 PyTorch。
 - NVIDIA 顯示卡，建議 RTX 40 或 50 系列，顯示卡記憶體 8 GB 以上，並安裝最新版驅動程式。
   - RTX 50 系列需要 CUDA 12.8 以上的 PyTorch，本專案已經設定好。
 - 約 **20 GB** 硬碟空間：

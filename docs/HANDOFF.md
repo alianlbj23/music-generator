@@ -167,7 +167,12 @@ cd C:\melody-gen
 | 現象 | 原因／解法 |
 |---|---|
 | `operator torchvision::nms does not exist` | audio-separator 間接拉進來的 torchvision 是 PyPI 版，和 cu128 的 torch 不相容。已把 torchvision 列為**直接依賴**，並在 `[tool.uv.sources]` 指定 cu128 index（sources 只對直接依賴有效）。 |
-| `uv lock` 解不出 macOS 的組合 | audio-separator 在 macOS arm64 上要求 torch 2.13 以上。`[tool.uv] environments` 只保留 Windows 和 Linux x86_64。 |
+| Linux ARM64（GX10／GB10）上 `uv sync` 說平台和 lockfile 不相容 | `[tool.uv] environments` 原本只有 Windows 和 Linux x86_64。已加入 `linux aarch64`。 |
+| GB10 上轉譜失敗，錯誤是 `nvrtc: error: invalid value for --gpu-architecture` | GB10 的 compute capability 是 12.1。CUDA 12.8 版 PyTorch 的即時編譯器（NVRTC）不認得它，一般運算沒事，但複數運算（torchaudio 算頻譜）會失敗。ARM64 上主程式和 YourMT3 環境都改用 `cu130` index 的 torch 2.11.0（`[tool.uv.sources]` 用 marker 區分）；x86 維持 cu128。YourMT3 在 x86 用的 torch 2.8.0 沒有 ARM64 的 CUDA 版，所以 ARM64 另外釘 2.11.0。 |
+| Ubuntu 上 `apt-get download fluidsynth` 回 401 Unauthorized | 預設候選版本來自 ESM（Ubuntu Pro）套件庫，沒訂閱不能下載。`setup_audio.download_targets` 會用 `apt-cache madison` 挑公開套件庫的版本。 |
+| 沒有圖形介面的 Linux 主機上 fluidsynth 啟動失敗，缺 `libSDL2-2.0.so.0` | 已把 `libsdl2-2.0-0` 加進下載解壓的套件清單。 |
+| 安裝 YourMT3 時偶爾 `Network is unreachable` | 主機沒有 IPv6 路由，某一次 IPv4 連線失敗後退到 IPv6 就會這樣。`_http_get` 已加上重試（最多 3 次）。 |
+| `uv lock` 解不出 macOS 的組合 | audio-separator 在 macOS arm64 上要求 torch 2.13 以上。`[tool.uv] environments` 只保留 Windows、Linux x86_64 和 Linux ARM64。 |
 | audio-separator 找不到 ffmpeg | `ffmpeg.ensure_ffmpeg()` 會把 imageio-ffmpeg 附的執行檔複製到 `tools\ffmpeg\`，並加進 PATH。 |
 | Gradio 的 `track_tqdm` 沒有作用 | `progress=gr.Progress(...)` 必須放在 `*args` **前面**，當位置參數，Gradio 才會注入。有測試 `test_progress_is_injected_by_gradio_for_both_handlers`。 |
 | 介面出現英文的「Value … greater than maximum」 | 這是 `gr.Number` 的 `minimum`／`maximum` 觸發的內建英文訊息。已經拿掉，改由 `load_seed` 用中文驗證。 |

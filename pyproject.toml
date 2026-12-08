@@ -39,20 +39,34 @@ build-backend = "uv_build"
 
 # 下載 PyTorch 用 CUDA 12.8 官方 index（RTX 50 系列需要 CUDA 12.8 以上）
 [tool.uv]
-# 只支援 Windows 與 Linux x86_64（NVIDIA 顯卡）
+# 支援 Windows x64、Linux x86_64、Linux ARM64（例如 NVIDIA GB10／DGX Spark 類主機），都需要 NVIDIA 顯卡
 environments = [
     "sys_platform == 'win32' and platform_machine == 'AMD64'",
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
 ]
 
 [tool.uv.sources]
-torch = [{ index = "pytorch-cu128" }]
-torchvision = [{ index = "pytorch-cu128" }]
+# Linux ARM64（NVIDIA GB10，compute capability 12.1）要用 CUDA 13 的版本：
+# CUDA 12.8 的即時編譯器（NVRTC）不認得這顆晶片，複數運算（例如頻譜）會失敗。
+torch = [
+    { index = "pytorch-cu128", marker = "platform_machine != 'aarch64'" },
+    { index = "pytorch-cu130", marker = "platform_machine == 'aarch64'" },
+]
+torchvision = [
+    { index = "pytorch-cu128", marker = "platform_machine != 'aarch64'" },
+    { index = "pytorch-cu130", marker = "platform_machine == 'aarch64'" },
+]
 anticipation = { git = "https://github.com/jthickstun/anticipation", rev = "af37397922665a0fb8d474d7988b0f3755a38d45" }
 
 [[tool.uv.index]]
 name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [tool.ruff]

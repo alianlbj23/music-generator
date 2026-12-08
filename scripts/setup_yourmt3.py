@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -67,7 +68,9 @@ PYTHON_VERSION = "3.11"
 INSTALL_FORMAT = 1  # 安裝格式版本；改了 pin 就加 1，is_installed() 會要求重裝
 
 # YourMT3 自己的環境。上游 requirements 用 cu113 的 torch（不支援 RTX 50 / sm_120），
-# 這裡換成 cu128 的 torch 2.8.0；其他套件盡量維持上游版本。
+# 這裡換成 cu128 的 torch 2.8.0（ARM64 用 2.11.0）；其他套件盡量維持上游版本。
+# nvidia-* 與 triton 的版本跟著 torch 走，所以這些 pin 只套用在非 ARM64；
+# ARM64 上由 torch 2.11.0 自己的相依條件決定（torch 對它們是指定確切版本）。
 PYPROJECT_TOML = """\
 # 由 scripts/setup_yourmt3.py 自動產生，請勿手動修改。
 # YourMT3 (GPL-3.0) 的獨立執行環境；melody-gen 主程式只透過 subprocess 呼叫。
@@ -76,8 +79,11 @@ name = "yourmt3-runtime"
 version = "0.0.0"
 requires-python = "==3.11.*"
 dependencies = [
-  "torch==2.8.0",
-  "torchaudio==2.8.0",
+  "torch==2.8.0; platform_machine != 'aarch64'",
+  "torchaudio==2.8.0; platform_machine != 'aarch64'",
+  # Linux ARM64（例如 NVIDIA GB10）：用 CUDA 13 的 2.11.0（見下面 [tool.uv.sources] 的說明）
+  "torch==2.11.0; platform_machine == 'aarch64'",
+  "torchaudio==2.11.0; platform_machine == 'aarch64'",
   "numpy==1.26.4",
   "transformers==4.45.1",
   "pytorch-lightning==2.5.5",
@@ -94,6 +100,28 @@ dependencies = [
 package = false
 # 全部間接相依也釘死（2026-12 在 Linux 與 Windows 解析通過的版本）
 constraint-dependencies = [
+  # ---- Linux ARM64：跟著 torch 2.11.0+cu130 的版本（2026-12 解析結果）
+  "cuda-bindings==13.5.1; platform_machine == 'aarch64'",
+  "cuda-pathfinder==1.9.1; platform_machine == 'aarch64'",
+  "cuda-toolkit==13.0.2; platform_machine == 'aarch64'",
+  "nvidia-cublas==13.1.0.3; platform_machine == 'aarch64'",
+  "nvidia-cuda-cupti==13.0.85; platform_machine == 'aarch64'",
+  "nvidia-cuda-nvrtc==13.0.88; platform_machine == 'aarch64'",
+  "nvidia-cuda-runtime==13.0.96; platform_machine == 'aarch64'",
+  "nvidia-cudnn-cu13==9.19.0.56; platform_machine == 'aarch64'",
+  "nvidia-cufft==12.0.0.61; platform_machine == 'aarch64'",
+  "nvidia-cufile==1.15.1.6; platform_machine == 'aarch64'",
+  "nvidia-curand==10.4.0.35; platform_machine == 'aarch64'",
+  "nvidia-cusolver==12.0.4.66; platform_machine == 'aarch64'",
+  "nvidia-cusparse==12.6.3.3; platform_machine == 'aarch64'",
+  "nvidia-cusparselt-cu13==0.8.0; platform_machine == 'aarch64'",
+  "nvidia-nccl-cu13==2.28.9; platform_machine == 'aarch64'",
+  "nvidia-nvjitlink==13.0.88; platform_machine == 'aarch64'",
+  "nvidia-nvshmem-cu13==3.4.5; platform_machine == 'aarch64'",
+  "nvidia-nvtx==13.0.85; platform_machine == 'aarch64'",
+  "setuptools==81.0.0; platform_machine == 'aarch64'",
+  "triton==3.6.0; platform_machine == 'aarch64'",
+  # ---- 所有平台共用；nvidia-*-cu12、setuptools、triton 那幾行只套用在非 ARM64
   "aiohappyeyeballs==2.7.1",
   "aiohttp==3.14.5",
   "aiosignal==1.4.0",
@@ -126,20 +154,20 @@ constraint-dependencies = [
   "multidict==7.2.1",
   "networkx==3.6.1",
   "numpy==1.26.4",
-  "nvidia-cublas-cu12==12.8.4.1",
-  "nvidia-cuda-cupti-cu12==12.8.90",
-  "nvidia-cuda-nvrtc-cu12==12.8.93",
-  "nvidia-cuda-runtime-cu12==12.8.90",
-  "nvidia-cudnn-cu12==9.10.2.21",
-  "nvidia-cufft-cu12==11.3.3.83",
-  "nvidia-cufile-cu12==1.13.1.3",
-  "nvidia-curand-cu12==10.3.9.90",
-  "nvidia-cusolver-cu12==11.7.3.90",
-  "nvidia-cusparse-cu12==12.5.8.93",
-  "nvidia-cusparselt-cu12==0.7.1",
-  "nvidia-nccl-cu12==2.27.3",
-  "nvidia-nvjitlink-cu12==12.8.93",
-  "nvidia-nvtx-cu12==12.8.90",
+  "nvidia-cublas-cu12==12.8.4.1; platform_machine != 'aarch64'\",
+  "nvidia-cuda-cupti-cu12==12.8.90; platform_machine != 'aarch64'\",
+  "nvidia-cuda-nvrtc-cu12==12.8.93; platform_machine != 'aarch64'\",
+  "nvidia-cuda-runtime-cu12==12.8.90; platform_machine != 'aarch64'\",
+  "nvidia-cudnn-cu12==9.10.2.21; platform_machine != 'aarch64'\",
+  "nvidia-cufft-cu12==11.3.3.83; platform_machine != 'aarch64'\",
+  "nvidia-cufile-cu12==1.13.1.3; platform_machine != 'aarch64'\",
+  "nvidia-curand-cu12==10.3.9.90; platform_machine != 'aarch64'\",
+  "nvidia-cusolver-cu12==11.7.3.90; platform_machine != 'aarch64'\",
+  "nvidia-cusparse-cu12==12.5.8.93; platform_machine != 'aarch64'\",
+  "nvidia-cusparselt-cu12==0.7.1; platform_machine != 'aarch64'\",
+  "nvidia-nccl-cu12==2.27.3; platform_machine != 'aarch64'\",
+  "nvidia-nvjitlink-cu12==12.8.93; platform_machine != 'aarch64'\",
+  "nvidia-nvtx-cu12==12.8.90; platform_machine != 'aarch64'\",
   "packaging==26.4",
   "platformdirs==4.14.9",
   "propcache==0.5.4",
@@ -155,7 +183,7 @@ constraint-dependencies = [
   "scikit-learn==1.7.2",
   "scipy==1.17.1",
   "sentry-sdk==3.0.2",
-  "setuptools==84.2.1",
+  "setuptools==84.2.1; platform_machine != 'aarch64'\",
   "smmap==5.0.3",
   "soundfile==0.13.1",
   "sympy==1.14.0",
@@ -164,7 +192,7 @@ constraint-dependencies = [
   "torchmetrics==1.9.0",
   "tqdm==4.70.1",
   "transformers==4.45.1",
-  "triton==3.4.0",
+  "triton==3.4.0; platform_machine != 'aarch64'\",
   "typing-extensions==4.16.0",
   "typing-inspection==0.4.5",
   "urllib3==2.8.0",
@@ -175,20 +203,35 @@ constraint-dependencies = [
 environments = [
   "sys_platform == 'win32' and platform_machine == 'AMD64'",
   "sys_platform == 'linux' and platform_machine == 'x86_64'",
+  "sys_platform == 'linux' and platform_machine == 'aarch64'",
 ]
 
 [tool.uv.sources]
-torch = [{ index = "pytorch-cu128" }]
-torchaudio = [{ index = "pytorch-cu128" }]
+# ARM64（NVIDIA GB10）用 CUDA 13 的版本：CUDA 12.8 的 NVRTC 不認得這顆晶片，算頻譜會失敗
+torch = [
+  { index = "pytorch-cu128", marker = "platform_machine != 'aarch64'" },
+  { index = "pytorch-cu130", marker = "platform_machine == 'aarch64'" },
+]
+torchaudio = [
+  { index = "pytorch-cu128", marker = "platform_machine != 'aarch64'" },
+  { index = "pytorch-cu130", marker = "platform_machine == 'aarch64'" },
+]
 
 [[tool.uv.index]]
 name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"
 explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
 """
 
 # 逾時設定（秒）
 HTTP_TIMEOUT = 60
+HTTP_ATTEMPTS = 3  # 連線類的錯誤最多試幾次
+HTTP_RETRY_WAIT = 2.0  # 每次重試前等幾秒（乘上第幾次）
 UV_SYNC_TIMEOUT = 60 * 60  # torch + CUDA 函式庫約 3 GB
 PROBE_TIMEOUT = 180
 TRANSCRIBE_TIMEOUT = 30 * 60
@@ -423,8 +466,19 @@ def _http_get(url: str, timeout: float = HTTP_TIMEOUT) -> bytes:
     if not url.startswith("https://"):
         raise ValueError("只允許 https 下載")
     req = urllib.request.Request(url, headers={"User-Agent": "melody-gen-setup"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    for attempt in range(1, HTTP_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError:
+            raise  # 伺服器有回應（404、403…），重試也一樣
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            # 連線類的錯誤常是暫時的（例如某一次 IPv4 連不上又退到沒有路由的 IPv6）
+            if attempt == HTTP_ATTEMPTS:
+                raise
+            log.warning("下載失敗（第 %d 次），稍後重試：%s", attempt, exc)
+            time.sleep(HTTP_RETRY_WAIT * attempt)
+    raise AssertionError("unreachable")
 
 
 def _space_tree(path: str) -> list[dict]:
