@@ -52,3 +52,13 @@ max_pitch = 84
 # GitHub repo 網址，例如 "https://github.com/your-name/melody-gen"
 # 留空表示不檢查更新。檢查更新只會查詢最新版本號，不會送出任何使用者資料。
 github_repo = "https://github.com/alianlbj23/music-generator"
+
+[server]
+# 伺服器模式：讓區域網路或 VPN（例如 Tailscale）裡的其他裝置用瀏覽器連線。
+# 從主選單「伺服器模式」或 server.sh 設定密碼、選擇位址後啟動；密碼雜湊存在 data/server.json。
+port = 7860
+# 使用自簽憑證的 HTTPS。區域網路連線請保持 true，否則同網路的人可以側錄到登入密碼。
+# 只經由 Tailscale 這類已加密的 VPN 連線時可以改成 false（瀏覽器就不會跳出憑證警告）。
+https = true
+# 單一上傳檔案的大小上限（MB）
+max_upload_mb = 200

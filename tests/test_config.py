@@ -72,3 +72,31 @@ def test_local_config_is_optional(tmp_path):
 def test_generation_config_ranges_are_validated(gen):
     with pytest.raises(ValueError, match="config.toml"):
         parse_config({"generation": gen})
+
+
+def test_server_defaults():
+    s = parse_config({}).server
+    assert (s.port, s.https, s.max_upload_mb) == (7860, True, 200)
+
+
+def test_server_section_is_read():
+    s = parse_config({"server": {"port": 8443, "https": False, "max_upload_mb": 50}}).server
+    assert (s.port, s.https, s.max_upload_mb) == (8443, False, 50)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"server": {"port": 80}},  # 特權埠
+        {"server": {"port": 70000}},
+        {"server": {"port": "7860"}},
+        {"server": {"port": True}},
+        {"server": {"https": "yes"}},
+        {"server": {"https": 1}},
+        {"server": {"max_upload_mb": 0}},
+        {"server": {"max_upload_mb": 5000}},
+    ],
+)
+def test_invalid_server_config_raises_chinese_error(data):
+    with pytest.raises(ValueError, match="config.toml"):
+        parse_config(data)
