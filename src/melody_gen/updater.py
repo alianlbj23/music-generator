@@ -102,9 +102,9 @@ def update_project(root: Path) -> tuple[bool, str]:
     """git pull + uv sync。有未 commit 的修改時不動作。回傳（是否成功, 中文訊息）。"""
     git, uv = shutil.which("git"), shutil.which("uv")
     if not git:
-        return False, "找不到 git，請先安裝 Git for Windows（https://git-scm.com/）"
+        return False, "找不到 git，請先安裝 Git（https://git-scm.com/）"
     if not uv:
-        return False, "找不到 uv，請重新執行 start.bat 讓它自動安裝"
+        return False, "找不到 uv，請重新執行啟動檔（Windows：start.bat；Mac：start.command）"
     try:
         status = _run([git, "status", "--porcelain", "--untracked-files=no"], root, 30)
         if status.returncode != 0:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# melody-gen 伺服器模式選單（給只有終端機的 Linux 主機用）。
+# melody-gen 伺服器模式選單（給只有終端機的 Linux 主機用；macOS 也可以用，bash 3.2 相容）。
 # 用法：bash server.sh
-# 在 Windows 上請改用 start.bat 選單的「伺服器模式」。
+# 在 Windows 上請改用 start.bat 選單的「伺服器模式」；Mac 也可以用 start.command 選單的「伺服器模式」。
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

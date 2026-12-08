@@ -199,3 +199,61 @@ def test_cli_run_handles_ctrl_c(paths, monkeypatch, capsys):
     monkeypatch.setattr(server_mode, "run_server", interrupted)
     assert server_mode.main(["run"]) == 0
     assert "已停止" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- 偵測位址（各平台）
+
+MAC_IFCONFIG = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+	inet 127.0.0.1 netmask 0xff000000
+	inet6 ::1 prefixlen 128
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+	inet 192.168.1.23 netmask 0xffffff00 broadcast 192.168.1.255
+utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280
+	inet 100.101.102.103 --> 100.101.102.103 netmask 0xffffffff
+"""
+
+
+class _Proc:
+    def __init__(self, stdout):
+        self.stdout = stdout
+        self.returncode = 0
+
+
+def _no_socket_addresses(monkeypatch):
+    def fail(*a, **k):
+        raise OSError("no network in test")
+
+    monkeypatch.setattr(server_mode.socket, "getaddrinfo", fail)
+    monkeypatch.setattr(server_mode.socket, "socket", fail)
+
+
+def test_detect_addresses_on_macos_reads_ifconfig_for_tailscale(monkeypatch):
+    _no_socket_addresses(monkeypatch)
+    monkeypatch.setattr(server_mode.sys, "platform", "darwin")
+    monkeypatch.setattr(server_mode.shutil, "which", lambda name: f"/sbin/{name}")
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append((cmd, kw.get("timeout")))
+        return _Proc(MAC_IFCONFIG)
+
+    monkeypatch.setattr(server_mode.subprocess, "run", fake_run)
+    found = dict(server_mode.detect_addresses())
+    assert found == {"192.168.1.23": "lan", "100.101.102.103": "vpn"}
+    assert calls[0][0] == ["/sbin/ifconfig"] and calls[0][1] == server_mode._CMD_TIMEOUT_SEC
+
+
+def test_detect_addresses_on_linux_still_uses_ip(monkeypatch):
+    _no_socket_addresses(monkeypatch)
+    monkeypatch.setattr(server_mode.sys, "platform", "linux")
+    monkeypatch.setattr(server_mode.shutil, "which", lambda name: f"/usr/sbin/{name}")
+    out = "2: eth0    inet 192.168.0.180/24 brd 192.168.0.255 scope global eth0\n"
+    monkeypatch.setattr(server_mode.subprocess, "run", lambda cmd, **kw: _Proc(out))
+    assert dict(server_mode.detect_addresses()) == {"192.168.0.180": "lan"}
+
+
+def test_detect_addresses_survives_missing_interface_tool(monkeypatch):
+    _no_socket_addresses(monkeypatch)
+    monkeypatch.setattr(server_mode.sys, "platform", "darwin")
+    monkeypatch.setattr(server_mode.shutil, "which", lambda name: None)
+    assert server_mode.detect_addresses() == []
