@@ -254,7 +254,10 @@ def generate(
     if total > n_candidates:
         if progress:
             progress(0.99, f"從 {total} 段裡挑選 {n_candidates} 段")
-        chosen = pick_best(drafts, length_sec, n_candidates)
+        # 疏密和種子比較：種子每秒幾個音（不含種子之間的休止）
+        seed_sec = sum(s.length_sec for s in seeds)
+        seed_density = len(prompt_notes) / seed_sec if seed_sec > 0 else None
+        chosen = pick_best(drafts, length_sec, n_candidates, seed_density)
         log.info("生成 %d 段，留下第 %s 段", total, [i + 1 for i in chosen])
     else:
         chosen = list(range(total))
