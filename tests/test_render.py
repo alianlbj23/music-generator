@@ -13,6 +13,7 @@ def fake_tools(tmp_path, monkeypatch):
     monkeypatch.setattr(render, "TOOLS_DIR", tmp_path / "tools")
     monkeypatch.setattr(render, "SOUNDFONTS_DIR", tmp_path / "soundfonts")
     monkeypatch.setattr(render.shutil, "which", lambda name: None)
+    monkeypatch.setattr(render, "EXTRA_BIN_DIRS", [])  # 不要找到這台電腦真的裝在系統裡的版本
     return tmp_path
 
 
@@ -66,3 +67,20 @@ def test_render_real_wav(tmp_path: Path):
         seconds = w.getnframes() / w.getframerate()
         assert w.getframerate() == render.SAMPLE_RATE
     assert seconds > 20  # 小星星 48 拍 × 0.5 秒
+
+
+def test_find_fluidsynth_checks_homebrew_dirs_when_not_on_path(tmp_path, monkeypatch):
+    """從 Finder 雙擊啟動時，PATH 可能沒有 Homebrew 的資料夾。"""
+    from melody_gen import render
+
+    name = "fluidsynth.exe" if sys.platform == "win32" else "fluidsynth"
+    exe = tmp_path / "homebrew" / "bin" / name
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    monkeypatch.setattr(render, "TOOLS_DIR", tmp_path / "no-tools")
+    monkeypatch.setattr(render.shutil, "which", lambda name: None)
+    monkeypatch.setattr(render, "EXTRA_BIN_DIRS", [tmp_path / "nowhere", exe.parent])
+    assert render.find_fluidsynth() == exe
+    monkeypatch.setattr(render, "EXTRA_BIN_DIRS", [tmp_path / "nowhere"])
+    with pytest.raises(render.AudioToolMissing):
+        render.find_fluidsynth()

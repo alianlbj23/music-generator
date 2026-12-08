@@ -42,6 +42,10 @@ LINUX_DEB_PACKAGES = [
     "libsdl2-2.0-0",
 ]
 
+# macOS：用 Homebrew 安裝（不需要 sudo）。從 Finder 雙擊啟動時 PATH 可能沒有 brew，所以也找標準位置
+BREW_DIRS = [Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+BREW_TIMEOUT_SEC = 30 * 60
+
 # SoundFont：GeneralUser GS v2.0.3（S. Christian Collins），免費授權，可用於商業用途
 SOUNDFONT_NAME = "GeneralUser-GS.sf2"
 SOUNDFONT_URL = (
@@ -127,14 +131,38 @@ def install_fluidsynth_linux() -> None:
             )
 
 
+def find_brew() -> str | None:
+    found = shutil.which("brew")
+    if found:
+        return found
+    for d in BREW_DIRS:
+        cand = d / "brew"
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def install_fluidsynth_macos() -> None:
+    brew = find_brew()
+    if not brew:
+        raise RuntimeError(
+            "這台 Mac 沒有 Homebrew。請先到 https://brew.sh 依照說明安裝 Homebrew，"
+            "再回到選單重新選「安裝／修復音訊工具」。"
+        )
+    print("  用 Homebrew 安裝 fluidsynth（第一次可能要幾分鐘）…")
+    subprocess.run([brew, "install", "fluidsynth"], check=True, timeout=BREW_TIMEOUT_SEC)
+
+
 def install_fluidsynth() -> None:
     print("▶ 安裝 FluidSynth …")
     if sys.platform == "win32":
         install_fluidsynth_windows()
     elif sys.platform.startswith("linux"):
         install_fluidsynth_linux()
+    elif sys.platform == "darwin":
+        install_fluidsynth_macos()
     else:
-        raise RuntimeError("目前只支援 Windows 與 Linux")
+        raise RuntimeError("目前只支援 Windows、Linux 與 macOS")
     print("  FluidSynth 安裝完成")
 
 
