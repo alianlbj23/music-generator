@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
 import math
 import random
@@ -20,7 +21,7 @@ from pathlib import Path
 import gradio as gr
 
 from melody_gen.config import OUTPUTS_DIR, load_config
-from melody_gen.errors import InvalidInputError, UserFacingError
+from melody_gen.errors import InvalidInputError, ProcessingError, UserFacingError
 from melody_gen.midi_utils import read_notes, to_monophonic, write_notes
 from melody_gen.similarity import SimilarityResult
 
@@ -32,6 +33,9 @@ MIDI_SUFFIXES = {".mid", ".midi"}
 AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg"}
 LOG_PATH = OUTPUTS_DIR / "logs" / "app.log"
 SESSIONS_DIR = OUTPUTS_DIR / "sessions"
+# 每首歌一列的元件數：群組、標題、整首試聽、起點、長度、範圍說明、旋律圖、範圍試聽
+ROW_WIDTH = 8
+RANGE_FILE_KEEP_SEC = 120
 
 
 @dataclass
@@ -40,6 +44,7 @@ class Song:
     melody_midi: str  # 單旋律 MIDI
     preview: str | None  # 試聽音檔
     duration: float
+    work_dir: str = ""  # 這首歌的暫存資料夾（範圍圖、範圍試聽檔）
 
 
 # ---------------------------------------------------------------- 可測試的小工具
@@ -235,7 +240,7 @@ def process_uploads(files, progress=gr.Progress()):
                 melody = audio_to_melody_midi(p, progress=sub)
                 notes = read_notes(melody)
                 preview = p
-            songs.append(Song(name, str(melody), preview, max(n.end for n in notes)))
+            songs.append(Song(name, str(melody), preview, max(n.end for n in notes), str(work)))
     except Exception as exc:  # noqa: BLE001 - 轉成中文訊息顯示給使用者
         log.exception("處理上傳檔案失敗")
         raise gr.Error(friendly_error(exc)) from exc
@@ -262,29 +267,90 @@ def unique_name(name: str, taken: set[str]) -> str:
     return f"{name}（{k}）"
 
 
+def _drop_old_range_files(work: Path, index: int) -> None:
+    """刪掉這首歌較舊的範圍圖與範圍試聽檔（保留最近的，瀏覽器可能還在讀）。"""
+    cutoff = time.time() - RANGE_FILE_KEEP_SEC
+    for pattern in (f"{index}_range_*.png", f"{index}_clip_*.wav"):
+        for old in work.glob(pattern):
+            try:
+                if old.stat().st_mtime < cutoff:
+                    old.unlink()
+            except OSError as exc:
+                log.warning("清不掉舊的範圍檔 %s：%s", old.name, exc)
+
+
+def range_preview(song: Song, index: int, start, length):
+    """修正範圍，並產生說明、標出範圍的旋律圖、只含選定範圍的試聽檔。
+
+    回傳（起點, 長度, 說明, 旋律圖路徑, 試聽檔路徑或 None）。
+    """
+    from melody_gen.pianoroll import plot_pianoroll
+    from melody_gen.seed_range import clamp_range, cut_audio, range_summary
+
+    max_seed = load_config().generation.max_seed_sec
+    start, length = clamp_range(start, length, song.duration, max_seed)
+    notes = to_monophonic(read_notes(song.melody_midi))
+    work = Path(song.work_dir) if song.work_dir else _session_dir()
+    _drop_old_range_files(work, index)
+    # 每次用新檔名：同一個路徑會被瀏覽器快取，畫面上會停在舊的圖和舊的聲音
+    tag = secrets.token_hex(4)
+    roll = plot_pianoroll(
+        notes, work / f"{index}_range_{tag}.png", highlight=(start, start + length)
+    )
+    clip = None
+    if song.preview:
+        try:
+            clip = str(cut_audio(song.preview, start, length, work / f"{index}_clip_{tag}.wav"))
+        except ProcessingError as exc:
+            gr.Warning(str(exc))
+    return start, length, range_summary(notes, start, length), str(roll), clip
+
+
+def update_range(index: int, songs, start, length):
+    """拖動起點／長度滑桿後：更新說明、旋律圖上的範圍、範圍試聽。"""
+    if not songs or index >= len(songs):
+        return "", None, None
+    try:
+        _, _, info, roll, clip = range_preview(songs[index], index, start, length)
+    except Exception as exc:  # noqa: BLE001 - 轉成中文訊息顯示給使用者
+        log.exception("更新種子範圍失敗")
+        raise gr.Error(friendly_error(exc)) from exc
+    return info, roll, clip
+
+
 def _song_row_updates(songs: list[Song]):
+    from melody_gen.seed_range import MIN_LENGTH_SEC, STEP_SEC, first_note_start
+
     gen_cfg = load_config().generation
     default_len = default_seed_length(len(songs), gen_cfg.length_sec, gen_cfg.max_seed_sec)
     updates = []
     for i in range(MAX_SONGS):
         if i < len(songs):
             s = songs[i]
-            length = min(default_len, round(s.duration, 1))
+            # 預設從第一個音開始：很多歌的前奏沒有旋律，從 0 秒開始會選到一段空白
+            first = first_note_start(to_monophonic(read_notes(s.melody_midi)))
+            start, length, info, roll, clip = range_preview(s, i, first, default_len)
+            max_start = max(0.0, math.floor((s.duration - MIN_LENGTH_SEC) / STEP_SEC) * STEP_SEC)
             updates += [
                 gr.Group(visible=True),
                 gr.Markdown(f"**🎵 {s.name}**　（旋律約 {s.duration:.0f} 秒）"),
                 gr.Audio(value=s.preview),
-                # 不設 maximum：超出範圍由 load_seed 給中文說明（Gradio 內建訊息是英文）
-                gr.Number(value=0),
-                gr.Number(value=length),
+                gr.Slider(value=start, maximum=max_start),
+                gr.Slider(value=length),
+                gr.Markdown(info),
+                gr.Image(value=roll),
+                gr.Audio(value=clip),
             ]
         else:
             updates += [
                 gr.Group(visible=False),
                 gr.Markdown(""),
                 gr.Audio(value=None),
-                gr.Number(value=0),
-                gr.Number(value=10),
+                gr.Slider(value=0),
+                gr.Slider(value=min(10.0, gen_cfg.max_seed_sec)),
+                gr.Markdown(""),
+                gr.Image(value=None),
+                gr.Audio(value=None),
             ]
     return updates
 
@@ -398,18 +464,37 @@ def build_ui() -> gr.Blocks:
         song_rows = []
         for i in range(MAX_SONGS):
             with gr.Group(visible=False) as row_group:
-                with gr.Row(equal_height=True):
-                    with gr.Column(scale=3, min_width=260):
-                        title = gr.Markdown("")
-                        audio = gr.Audio(label="試聽", interactive=False, show_label=False)
-                    with gr.Column(scale=2, min_width=200):
-                        start = gr.Number(label="種子起點（秒）", value=0, key=f"s{i}")
-                        length = gr.Number(
-                            label=f"種子長度（秒，最多 {gen_cfg.max_seed_sec:g}）",
-                            value=10,
-                            key=f"l{i}",
+                title = gr.Markdown("")
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=3, min_width=320):
+                        audio = gr.Audio(label="整首試聽", interactive=False)
+                        roll = gr.Image(
+                            label="旋律圖：橘色是音符，黃色底是選定的種子範圍",
+                            type="filepath",
+                            interactive=False,
                         )
-            song_rows.append((row_group, title, audio, start, length))
+                    with gr.Column(scale=2, min_width=260):
+                        start = gr.Slider(
+                            0, 600, value=0, step=0.5, label="種子起點（秒）", key=f"s{i}",
+                            info="預設已跳到第一個音；拖動後左邊的圖和下面的試聽會跟著更新",
+                        )  # fmt: skip
+                        length = gr.Slider(
+                            min(1.0, gen_cfg.max_seed_sec), gen_cfg.max_seed_sec,
+                            value=min(10.0, gen_cfg.max_seed_sec), step=0.5,
+                            label=f"種子長度（秒，最多 {gen_cfg.max_seed_sec:g}）", key=f"l{i}",
+                        )  # fmt: skip
+                        range_info = gr.Markdown("")
+                        clip = gr.Audio(label="試聽選定範圍", interactive=False)
+            song_rows.append((row_group, title, audio, start, length, range_info, roll, clip))
+            for slider in (start, length):
+                # input 只在使用者操作時觸發；拖動中只保留最後一次，不會排一長串
+                slider.input(
+                    functools.partial(update_range, i),
+                    inputs=[songs_state, start, length],
+                    outputs=[range_info, roll, clip],
+                    show_progress="hidden",
+                    trigger_mode="always_last",
+                )
 
         with gr.Group():
             gr.Markdown("### ③ 生成設定")
@@ -466,7 +551,7 @@ def build_ui() -> gr.Blocks:
             unlock_after_upload_failure, inputs=songs_state,
             outputs=[upload_status, gen_btn], show_progress="hidden",
         )  # fmt: skip
-        seed_inputs = [c for row in song_rows for c in row[3:]]
+        seed_inputs = [c for row in song_rows for c in row[3:5]]
         gen_event = gen_btn.click(
             lock_for_generation, outputs=[seed_info, gen_btn], show_progress="hidden"
         ).then(
