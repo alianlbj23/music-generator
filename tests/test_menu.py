@@ -31,7 +31,7 @@ def test_banner_quiet_when_no_update(monkeypatch, capsys):
 def test_menu_has_required_choices():
     menu = _load_menu()
     labels = list(menu.CHOICES)
-    assert [label.split(".")[0] for label in labels] == ["1", "2", "3", "4", "5", "0"]
+    assert [label.split(".")[0] for label in labels] == ["1", "2", "3", "4", "5", "6", "0"]
 
 
 def _git(cwd, *args):

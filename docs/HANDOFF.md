@@ -130,7 +130,11 @@ cd C:\melody-gen
 | `transcribe.py` | 音檔 → 單旋律 MIDI（快取、呼叫 YourMT3 子程序） |
 | `app.py` | Gradio 介面、把錯誤轉成中文、log 寫到 `outputs\logs\app.log` |
 | `updater.py` | 檢查 GitHub Releases、`update_project`（git pull + uv sync） |
+| `server_security.py` | 伺服器模式的資安邏輯：綁定位址檢查、argon2 密碼、登入鎖定、`data/server.json` 讀寫 |
+| `server_tls.py` | 自簽 HTTPS 憑證（`data/tls/`）與指紋 |
+| `server_mode.py` | 組出 Gradio `launch()` 參數、偵測位址；也是 `server.sh` 呼叫的指令（`status`／`set-password`／`run`…） |
 | `scripts\menu.py` 等 | 互動選單（questionary） |
+| `scripts\server.py`、`server.sh` | 伺服器模式選單：前者用 questionary（start.bat 選單 6），後者用 bash `select`（只有終端機的 Linux 主機） |
 | `scripts\yourmt3_runner.py` | **GPL-3.0**，只在 YourMT3 環境裡執行 |
 | `scripts\hooks\` | pre-commit 用的檢查（只用標準函式庫） |
 | `scripts\bat_messages\` | start.bat 用的中文訊息 |
