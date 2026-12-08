@@ -205,7 +205,7 @@ gh pr create ... ; gh pr checks --watch ; gh pr merge --merge
 ## 8. 待辦與已知問題
 
 **需要你決定或動手：**
-- [ ] 建立 PAT，存成 repo secret `RELEASE_PLEASE_TOKEN`，步驟見 README「設定自動發版」。在這之前，每次推到 `main`，release-please 都會失敗（錯誤是 `Input required and not supplied: token`）。
+- [ ] 建立 PAT，存成 repo secret `RELEASE_PLEASE_TOKEN`，步驟見 README「設定自動發版」。這一項可以不做：沒有這個 secret 時 release-please 會自動跳過，只是不會有發版 PR 和 GitHub Release。
 - [ ] 決定專案本身的 LICENSE。`scripts/yourmt3_runner.py` 必須是 GPL-3.0。
 - [ ] 刪除已合併的 branch（本機和 GitHub）。
 

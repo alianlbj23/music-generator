@@ -213,6 +213,8 @@ uv run pre-commit install                  # 安裝 git hooks（pre-commit + com
 
 `.github/workflows/release.yml` 會在每次推到 `main` 時，根據 commit 訊息自動開一個「發版 PR」。合併這個 PR 之後，會自動建立 GitHub Release 和 tag，主選單也就能偵測到新版本。
 
+**只有自己用的話可以不設定**：沒有 `RELEASE_PLEASE_TOKEN` 時，這個 workflow 會自動跳過（顯示綠色，並留下一則「跳過自動發版」的提示），不影響任何功能，只是不會有發版 PR 和 GitHub Release，主選單的「檢查更新」也就查不到新版本。
+
 這裡必須用 **Personal Access Token（PAT）**，不能用預設的 `GITHUB_TOKEN`。原因是用 `GITHUB_TOKEN` 開出來的 PR **不會觸發 CI**，發版 PR 會一直等不到檢查結果。
 
 ### 步驟
