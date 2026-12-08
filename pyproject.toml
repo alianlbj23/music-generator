@@ -8,9 +8,12 @@ readme = "README.md"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "anticipation",
-    "torch==2.11.0",
+    "torch==2.11.0; sys_platform != 'darwin'",
+    # macOS：audio-separator 在 Apple 晶片上要求 torch 2.13 以上
+    "torch==2.13.0; sys_platform == 'darwin'",
     # audio-separator 間接需要 torchvision；列為直接依賴才能指定從 cu128 index 安裝
-    "torchvision==0.26.0",
+    "torchvision==0.26.0; sys_platform != 'darwin'",
+    "torchvision==0.28.0; sys_platform == 'darwin'",
     "transformers==5.26.0",
     "mido==1.3.3",
     "numpy==2.4.6",
@@ -39,22 +42,24 @@ build-backend = "uv_build"
 
 # 下載 PyTorch 用 CUDA 12.8 官方 index（RTX 50 系列需要 CUDA 12.8 以上）
 [tool.uv]
-# 支援 Windows x64、Linux x86_64、Linux ARM64（例如 NVIDIA GB10／DGX Spark 類主機），都需要 NVIDIA 顯卡
+# 支援 Windows x64、Linux x86_64、Linux ARM64（例如 NVIDIA GB10／DGX Spark 類主機）：需要 NVIDIA 顯卡
+# macOS 只支援 Apple 晶片（M1 以後）：用 Apple GPU（MPS），PyTorch 從 PyPI 安裝
 environments = [
     "sys_platform == 'win32' and platform_machine == 'AMD64'",
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
     "sys_platform == 'linux' and platform_machine == 'aarch64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 [tool.uv.sources]
 # Linux ARM64（NVIDIA GB10，compute capability 12.1）要用 CUDA 13 的版本：
 # CUDA 12.8 的即時編譯器（NVRTC）不認得這顆晶片，複數運算（例如頻譜）會失敗。
 torch = [
-    { index = "pytorch-cu128", marker = "platform_machine != 'aarch64'" },
+    { index = "pytorch-cu128", marker = "sys_platform != 'darwin' and platform_machine != 'aarch64'" },
     { index = "pytorch-cu130", marker = "platform_machine == 'aarch64'" },
 ]
 torchvision = [
-    { index = "pytorch-cu128", marker = "platform_machine != 'aarch64'" },
+    { index = "pytorch-cu128", marker = "sys_platform != 'darwin' and platform_machine != 'aarch64'" },
     { index = "pytorch-cu130", marker = "platform_machine == 'aarch64'" },
 ]
 anticipation = { git = "https://github.com/jthickstun/anticipation", rev = "af37397922665a0fb8d474d7988b0f3755a38d45" }
