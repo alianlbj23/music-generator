@@ -163,3 +163,88 @@ def test_melody_mask_allows_only_one_instrument_in_range():
     assert logits[NOTE_OFFSET + 33 * 128 + 60] == -float("inf")  # 其他樂器
     assert logits[NOTE_OFFSET + 128 * 128 + 36] == -float("inf")  # 鼓
     assert logits[TIME_OFFSET + 10] == 0  # 時間 token 不受影響
+
+
+# ---------------------------------------------------------------- 多生成幾段再挑選
+
+
+def _drafts_fake_amt(drafts):
+    """每呼叫一次回傳下一份草稿（音符的相對時間、音高）。"""
+    calls = []
+
+    def fake_amt(model, start_time, end_time, inputs=None, **kw):
+        notes = drafts[len(calls) % len(drafts)]
+        calls.append(1)
+        shifted = [Note(start_time + n.start, start_time + n.end, n.pitch) for n in notes]
+        return list(inputs) + notes_to_events(shifted)
+
+    return fake_amt, calls
+
+
+def _good(length=6.0):
+    pitches = [60, 62, 64, 62, 64, 65, 67, 65, 64, 62, 60, 62]
+    return [Note(i * 0.5, i * 0.5 + 0.45, pitches[i % 12]) for i in range(int(length / 0.5))]
+
+
+def _bad():
+    # 只在開頭有幾個亂跳的音，後面全是空白
+    return [Note(0.0, 0.2, 50), Note(0.3, 0.5, 83), Note(0.6, 0.8, 61), Note(0.9, 1.1, 78)]
+
+
+def test_oversample_generates_more_drafts_and_keeps_the_best(monkeypatch, tmp_path):
+    import anticipation.sample
+
+    fake_amt, calls = _drafts_fake_amt([_bad(), _bad(), _good(), _bad()])
+    monkeypatch.setattr(anticipation.sample, "generate", fake_amt)
+    seed = Seed([Note(0, 0.5, 60), Note(0.5, 1.0, 62)], 1.0)
+    results = generate(
+        [seed], length_sec=6, n_candidates=2, oversample=2, model=_fake_model(), out_dir=tmp_path
+    )
+    assert len(calls) == 4  # 2 個候選 × 2 倍
+    assert len(results) == 2
+    assert [n.pitch for n in results[0].notes] == [n.pitch for n in _good()]  # 最好的排第一
+    assert results[0].midi_path == tmp_path / "candidate_1.mid"
+    assert sorted(p.name for p in tmp_path.glob("*.mid")) == ["candidate_1.mid", "candidate_2.mid"]
+
+
+def test_oversample_1_keeps_generation_order(monkeypatch):
+    import anticipation.sample
+
+    fake_amt, calls = _drafts_fake_amt([_bad(), _good()])
+    monkeypatch.setattr(anticipation.sample, "generate", fake_amt)
+    seed = Seed([Note(0, 1, 60)], 1.0)
+    results = generate([seed], length_sec=6, n_candidates=2, oversample=1, model=_fake_model())
+    assert len(calls) == 2
+    assert [n.pitch for n in results[0].notes] == [n.pitch for n in _bad()]
+
+
+def test_oversample_total_is_capped(monkeypatch):
+    import anticipation.sample
+
+    from melody_gen.generate import MAX_DRAFTS
+
+    fake_amt, calls = _drafts_fake_amt([_good()])
+    monkeypatch.setattr(anticipation.sample, "generate", fake_amt)
+    seed = Seed([Note(0, 1, 60)], 1.0)
+    results = generate([seed], length_sec=6, n_candidates=5, oversample=5, model=_fake_model())
+    assert len(calls) == MAX_DRAFTS and len(results) == 5
+
+
+def test_oversample_reports_progress_for_every_draft(monkeypatch):
+    import anticipation.sample
+
+    fake_amt, _ = _drafts_fake_amt([_good()])
+    monkeypatch.setattr(anticipation.sample, "generate", fake_amt)
+    messages = []
+    generate(
+        [Seed([Note(0, 1, 60)], 1.0)], length_sec=6, n_candidates=1, oversample=3,
+        model=_fake_model(), progress=lambda f, m: messages.append(m),
+    )  # fmt: skip
+    assert any("1/3" in m for m in messages) and any("3/3" in m for m in messages)
+    assert any("挑選" in m for m in messages)
+
+
+@pytest.mark.parametrize("bad", [0, 6, -1])
+def test_oversample_out_of_range_is_rejected(bad):
+    with pytest.raises(ValueError, match="oversample|倍"):
+        generate([Seed([Note(0, 1, 60)], 1.0)], length_sec=6, oversample=bad, model=_fake_model())

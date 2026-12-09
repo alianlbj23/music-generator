@@ -106,7 +106,7 @@ def test_process_uploads_midi_returns_all_row_updates(tmp_path, monkeypatch):
     a = write_sample("ode_to_joy", tmp_path / "快樂頌.mid")
     b = write_sample("twinkle", tmp_path / "sub" / "快樂頌.mid")  # 同名檔案
     songs, *rows = app_mod.process_uploads([str(a), str(b)], progress=_no_progress)
-    assert len(rows) == app_mod.MAX_SONGS * 5
+    assert len(rows) == app_mod.MAX_SONGS * app_mod.ROW_WIDTH
     assert len({s.name for s in songs}) == 2  # 同名歌曲不能合併成一首
     assert all(Path(s.melody_midi).name.isascii() for s in songs)  # 傳給 FluidSynth 的檔名用 ASCII
 
@@ -120,7 +120,7 @@ def test_default_seed_lengths_fit_model_limit_with_max_songs(tmp_path, monkeypat
         str(write_sample("ode_to_joy", tmp_path / f"s{i}.mid")) for i in range(app_mod.MAX_SONGS)
     ]
     songs, *rows = app_mod.process_uploads(files, progress=_no_progress)
-    lengths = [rows[i * 5 + 4].value for i in range(app_mod.MAX_SONGS)]
+    lengths = [rows[i * app_mod.ROW_WIDTH + 4].value for i in range(app_mod.MAX_SONGS)]
     default_gen = app_mod.load_config().generation.length_sec
     total = sum(lengths) + SEED_GAP_SEC * len(lengths) + default_gen
     assert total <= MAX_TOTAL_SEC
@@ -134,7 +134,9 @@ def test_run_generation_output_wiring(tmp_path, monkeypatch):
     midi = write_sample("twinkle", tmp_path / "t.mid")
     song = app_mod.Song("小星星", str(midi), None, 24.0)
 
-    def fake_generate(seeds, length_sec, top_p, seed, n_candidates, out_dir, progress):
+    def fake_generate(
+        seeds, length_sec, top_p, seed, n_candidates, out_dir, progress, oversample=1
+    ):
         notes = [Note(i * 0.5, i * 0.5 + 0.4, 60 + i % 5) for i in range(20)]
         out = []
         for i in range(n_candidates):
@@ -261,3 +263,92 @@ def test_tolerate_missing_ffprobe_is_idempotent(monkeypatch):
     once = processing_utils.audio_is_playable
     app_mod.tolerate_missing_ffprobe()
     assert processing_utils.audio_is_playable is once
+
+
+# ---------------------------------------------------------------- 種子範圍選擇
+
+
+def _leading_silence_song(tmp_path):
+    """前 12 秒沒有旋律的歌。"""
+    from melody_gen.midi_utils import Note, write_notes
+
+    notes = [Note(start=12.2 + i, end=12.7 + i, pitch=60 + i % 5) for i in range(20)]
+    midi = write_notes(notes, tmp_path / "late.mid")
+    return app_mod.Song("late", str(midi), None, 32.7, str(tmp_path))
+
+
+def test_uploaded_song_defaults_to_first_note_and_shows_range(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "SESSIONS_DIR", tmp_path)
+    song = _leading_silence_song(tmp_path)
+    row = app_mod._song_row_updates([song])[: app_mod.ROW_WIDTH]
+    _group, _title, _audio, start, length, info, roll, clip = row
+    assert start.value == 12.0  # 預設起點跳過前面沒有聲音的部分
+    assert start.maximum <= song.duration
+    assert start.value + length.value <= song.duration
+    assert "12" in info.value and "⚠️" not in info.value
+    shown = roll.value["path"] if isinstance(roll.value, dict) else roll.value
+    assert Path(shown).is_file()
+    assert clip.value is None  # 這首歌沒有試聽音檔，不能因此失敗
+
+
+def test_update_range_redraws_and_warns_on_silent_range(tmp_path):
+    song = _leading_silence_song(tmp_path)
+    info, roll, clip = app_mod.update_range(0, [song], 0, 5)
+    assert "⚠️" in info and Path(roll).is_file() and clip is None
+    info2, roll2, _ = app_mod.update_range(0, [song], 14, 8)
+    assert "14～22 秒" in info2 and "⚠️" not in info2
+    assert roll2 != roll  # 每次用新檔名，瀏覽器才不會顯示快取的舊圖
+
+
+def test_update_range_cuts_clip_from_preview_audio(tmp_path):
+    import wave
+
+    song = _leading_silence_song(tmp_path)
+    src = tmp_path / "preview.wav"
+    with wave.open(str(src), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x01\x00" * 8000 * 30)
+    song.preview = str(src)
+    _info, _roll, clip = app_mod.update_range(0, [song], 13, 4)
+    with wave.open(clip, "rb") as r:
+        assert abs(r.getnframes() / r.getframerate() - 4.0) < 0.05
+
+
+def test_update_range_ignores_rows_without_song():
+    assert app_mod.update_range(3, [], 0, 5) == ("", None, None)
+    assert app_mod.update_range(0, None, 0, 5) == ("", None, None)
+
+
+def test_update_range_survives_garbage_input(tmp_path):
+    song = _leading_silence_song(tmp_path)
+    info, roll, _ = app_mod.update_range(0, [song], None, "x")
+    assert info and Path(roll).is_file()
+
+
+def test_run_generation_aligns_keys_of_multiple_songs_and_says_so(tmp_path, monkeypatch):
+    import melody_gen.generate as gen_mod
+    from melody_gen.midi_utils import write_notes
+
+    monkeypatch.setattr(app_mod, "OUTPUTS_DIR", tmp_path)
+    monkeypatch.setattr(app_mod, "SESSIONS_DIR", tmp_path / "sessions")
+    monkeypatch.setattr(app_mod, "_try_render", lambda midi, wav: None)
+    scale = [60, 62, 64, 65, 67, 69, 71, 72, 67, 64, 60, 62, 64, 60]
+    songs = []
+    for name, shift in (("歌A", 0), ("歌B", 2)):
+        notes = [Note(i * 0.5, i * 0.5 + 0.5, p + shift) for i, p in enumerate(scale)]
+        midi = write_notes(notes, tmp_path / f"{shift}.mid")
+        songs.append(app_mod.Song(name, str(midi), None, 7.0))
+    seen = {}
+
+    def fake_generate(seeds, **kwargs):
+        seen["pitches"] = [[n.pitch for n in s.notes] for s in seeds]
+        seen["oversample"] = kwargs["oversample"]
+        return [GeneratedMelody([], None)]
+
+    monkeypatch.setattr(gen_mod, "generate", fake_generate)
+    result = app_mod.run_generation(songs, 10, 0.9, 1, 7, _no_progress, 0, 7, 0, 7)
+    assert seen["pitches"][1] == seen["pitches"][0] == scale  # 歌B 被移回歌A 的調
+    assert seen["oversample"] == app_mod.load_config().generation.oversample
+    assert "歌B" in result[0] and "移低 2 個半音" in result[0]

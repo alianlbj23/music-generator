@@ -125,6 +125,10 @@ cd C:\melody-gen
 | `midi_utils.py` | `Note`、讀寫 MIDI（mido）、`to_monophonic`、`clip_notes` |
 | `generate.py` | AMT 載入（固定 revision）、種子、prompt、遮罩、生成 |
 | `similarity.py` | cardinality score、滑動視窗比較 |
+| `melody_cleanup.py` | 轉譜後的旋律整理（合併碎片、刪極短雜音、修八度誤判）。規則改版時調高 `transcribe.MELODY_VERSION`，舊快取只會重做整理 |
+| `key.py` | 調性估計（Krumhansl–Schmuckler）、多首歌種子移調對齊 |
+| `ranking.py` | 候選旋律打分，配合 `generate(oversample=…)` 多生成再挑選 |
+| `seed_range.py` | 種子範圍：預設起點、範圍修正、用 ffmpeg 切出範圍試聽檔 |
 | `render.py` | 找 FluidSynth 和 SoundFont、MIDI 轉 WAV |
 | `separate.py` / `ffmpeg.py` | 人聲分離；確保 ffmpeg 可用 |
 | `transcribe.py` | 音檔 → 單旋律 MIDI（快取、呼叫 YourMT3 子程序） |

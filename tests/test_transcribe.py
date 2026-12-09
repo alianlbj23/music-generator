@@ -179,3 +179,34 @@ def test_cpu_retry_failure_is_reported(tmp_path, monkeypatch):
     with pytest.raises(transcribe.ProcessingError):
         transcribe.run_yourmt3(tmp_path / "v.wav", tmp_path / "o.mid")
     assert devices == ["mps", "cpu"]
+
+
+def test_melody_is_cleaned_after_transcription(tmp_path, fake_pipeline, monkeypatch):
+    from melody_gen.midi_utils import Note, write_notes
+
+    def fragmented(vocals, out_midi):
+        # 一個長音被切成兩段，中間夾一個極短的雜音
+        write_notes(
+            [Note(0, 0.5, 60), Note(0.5, 0.53, 72), Note(0.53, 1.0, 60), Note(1.0, 1.5, 62)],
+            out_midi,
+        )
+        return out_midi
+
+    monkeypatch.setattr(transcribe, "run_yourmt3", fragmented)
+    notes = read_notes(transcribe.audio_to_melody_midi(_song(tmp_path)))
+    assert [(round(n.start, 2), round(n.end, 2), n.pitch) for n in notes] == [
+        (0.0, 1.0, 60),
+        (1.0, 1.5, 62),
+    ]
+
+
+def test_old_cache_is_recleaned_without_rerunning_models(tmp_path, fake_pipeline):
+    """整理規則改版後，舊快取只重做最後的整理，不用重新分離人聲和轉譜。"""
+    song = _song(tmp_path)
+    melody = transcribe.audio_to_melody_midi(song)
+    assert fake_pipeline == {"separate": 1, "yourmt3": 1}
+    # 模擬舊版留下的快取：有人聲和原始轉譜，但沒有這一版的旋律檔
+    melody.rename(melody.with_name("melody.mid"))
+    again = transcribe.audio_to_melody_midi(song)
+    assert again == melody and again.is_file()
+    assert fake_pipeline == {"separate": 1, "yourmt3": 1}
