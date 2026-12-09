@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from melody_gen.config import MODELS_DIR, load_config
 from melody_gen.errors import InvalidInputError
 from melody_gen.midi_utils import Note, clip_notes, read_notes, to_monophonic, write_notes
+from melody_gen.ranking import pick_best
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +45,8 @@ MELODY_INSTRUMENT = 0  # General MIDI 0 = Acoustic Grand Piano
 SEED_GAP_SEC = 0.5  # 種子之間的休止
 # AMT 詞彙表最多 100 秒，保留一點緩衝
 MAX_TOTAL_SEC = 95.0
+# 一次最多實際生成幾段（候選數量 × oversample 的上限），避免等太久
+MAX_DRAFTS = 15
 
 _model_lock = threading.Lock()
 _model_cache: dict[str, object] = {}
@@ -182,17 +185,21 @@ class _MelodyOnlyModel:
 def generate(
     seeds: Sequence[Seed],
     length_sec: float,
-    top_p: float = 0.95,
+    top_p: float = 0.90,
     seed: int = 0,
     n_candidates: int = 3,
+    oversample: int = 1,
     out_dir: Path | None = None,
     model=None,
     progress: Callable[[float, str], None] | None = None,
 ) -> list[GeneratedMelody]:
     """從種子生成 n_candidates 段新的單旋律。
 
+    oversample > 1 時實際生成 n_candidates × oversample 段（最多 MAX_DRAFTS），
+    用 ranking.pick_best 留下分數最高的 n_candidates 段，分數高的排前面。
+
     回傳每個候選的音符（從 0 秒開始）；給 out_dir 時同時寫出 candidate_{i}.mid。
-    progress(比例, 說明) 會在每個候選開始時被呼叫。
+    progress(比例, 說明) 會在每一段開始生成時被呼叫。
     """
     import torch
     from anticipation.sample import generate as amt_generate
@@ -204,6 +211,8 @@ def generate(
         raise InvalidInputError("創意程度（top_p）必須介於 0 和 1 之間")
     if not 1 <= n_candidates <= 10:
         raise InvalidInputError("候選數量必須介於 1 到 10")
+    if not 1 <= oversample <= 5:
+        raise InvalidInputError("多生成的倍數（oversample）必須介於 1 到 5")
 
     prompt_notes, start = build_prompt(seeds)
     if start + length_sec > MAX_TOTAL_SEC:
@@ -217,10 +226,11 @@ def generate(
         model = load_model()
     masked = _MelodyOnlyModel(model, MELODY_INSTRUMENT, gen_cfg.min_pitch, gen_cfg.max_pitch)
 
-    results: list[GeneratedMelody] = []
-    for i in range(n_candidates):
+    total = min(n_candidates * oversample, MAX_DRAFTS)
+    drafts: list[list[Note]] = []
+    for i in range(total):
         if progress:
-            progress(i / n_candidates, f"生成第 {i + 1}/{n_candidates} 段旋律")
+            progress(i / total, f"生成第 {i + 1}/{total} 段旋律")
         notes: list[Note] = []
         for attempt in range(3):  # 偶爾會生成不出音符，換個亂數重試
             torch.manual_seed(seed + i + 1000 * attempt)
@@ -238,11 +248,27 @@ def generate(
             notes = to_monophonic(clip_notes(generated, start, start + length_sec))
             if notes:
                 break
-            log.warning("候選 %d 第 %d 次生成沒有音符，重試", i, attempt + 1)
+            log.warning("第 %d 段第 %d 次生成沒有音符，重試", i + 1, attempt + 1)
+        drafts.append(notes)
+
+    if total > n_candidates:
+        if progress:
+            progress(0.99, f"從 {total} 段裡挑選 {n_candidates} 段")
+        # 疏密和種子比較：種子每秒幾個音（不含種子之間的休止）
+        seed_sec = sum(s.length_sec for s in seeds)
+        seed_density = len(prompt_notes) / seed_sec if seed_sec > 0 else None
+        chosen = pick_best(drafts, length_sec, n_candidates, seed_density)
+        log.info("生成 %d 段，留下第 %s 段", total, [i + 1 for i in chosen])
+    else:
+        chosen = list(range(total))
+
+    results: list[GeneratedMelody] = []
+    for rank, index in enumerate(chosen):
+        notes = drafts[index]
         midi_path = None
         if out_dir is not None and notes:
             out_dir.mkdir(parents=True, exist_ok=True)
-            midi_path = out_dir / f"candidate_{i + 1}.mid"
+            midi_path = out_dir / f"candidate_{rank + 1}.mid"
             write_notes(notes, midi_path)
         results.append(GeneratedMelody(notes=notes, midi_path=midi_path))
     if progress:

@@ -134,7 +134,9 @@ def test_run_generation_output_wiring(tmp_path, monkeypatch):
     midi = write_sample("twinkle", tmp_path / "t.mid")
     song = app_mod.Song("小星星", str(midi), None, 24.0)
 
-    def fake_generate(seeds, length_sec, top_p, seed, n_candidates, out_dir, progress):
+    def fake_generate(
+        seeds, length_sec, top_p, seed, n_candidates, out_dir, progress, oversample=1
+    ):
         notes = [Note(i * 0.5, i * 0.5 + 0.4, 60 + i % 5) for i in range(20)]
         out = []
         for i in range(n_candidates):
@@ -323,3 +325,30 @@ def test_update_range_survives_garbage_input(tmp_path):
     song = _leading_silence_song(tmp_path)
     info, roll, _ = app_mod.update_range(0, [song], None, "x")
     assert info and Path(roll).is_file()
+
+
+def test_run_generation_aligns_keys_of_multiple_songs_and_says_so(tmp_path, monkeypatch):
+    import melody_gen.generate as gen_mod
+    from melody_gen.midi_utils import write_notes
+
+    monkeypatch.setattr(app_mod, "OUTPUTS_DIR", tmp_path)
+    monkeypatch.setattr(app_mod, "SESSIONS_DIR", tmp_path / "sessions")
+    monkeypatch.setattr(app_mod, "_try_render", lambda midi, wav: None)
+    scale = [60, 62, 64, 65, 67, 69, 71, 72, 67, 64, 60, 62, 64, 60]
+    songs = []
+    for name, shift in (("歌A", 0), ("歌B", 2)):
+        notes = [Note(i * 0.5, i * 0.5 + 0.5, p + shift) for i, p in enumerate(scale)]
+        midi = write_notes(notes, tmp_path / f"{shift}.mid")
+        songs.append(app_mod.Song(name, str(midi), None, 7.0))
+    seen = {}
+
+    def fake_generate(seeds, **kwargs):
+        seen["pitches"] = [[n.pitch for n in s.notes] for s in seeds]
+        seen["oversample"] = kwargs["oversample"]
+        return [GeneratedMelody([], None)]
+
+    monkeypatch.setattr(gen_mod, "generate", fake_generate)
+    result = app_mod.run_generation(songs, 10, 0.9, 1, 7, _no_progress, 0, 7, 0, 7)
+    assert seen["pitches"][1] == seen["pitches"][0] == scale  # 歌B 被移回歌A 的調
+    assert seen["oversample"] == app_mod.load_config().generation.oversample
+    assert "歌B" in result[0] and "移低 2 個半音" in result[0]

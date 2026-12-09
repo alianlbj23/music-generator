@@ -34,8 +34,10 @@ class SimilarityConfig:
 @dataclass(frozen=True)
 class GenerationConfig:
     length_sec: float = 20.0
-    top_p: float = 0.95
+    top_p: float = 0.90
     n_candidates: int = 3
+    oversample: int = 3  # 每個候選實際生成幾段，再挑分數高的
+    align_keys: bool = True  # 多首歌的種子先移到同一個調
     max_seed_sec: float = 30.0
     min_pitch: int = 48
     max_pitch: int = 84
@@ -107,6 +109,8 @@ def parse_config(data: dict) -> Config:
         raise InvalidInputError("config.toml 的 top_p 必須介於 0.8 到 1.0")
     if not 1 <= g.n_candidates <= 5:
         raise InvalidInputError("config.toml 的 n_candidates 必須介於 1 到 5")
+    if not 1 <= g.oversample <= 5:
+        raise InvalidInputError("config.toml 的 oversample 必須介於 1 到 5")
     if not 0 < g.max_seed_sec <= 60:
         raise InvalidInputError("config.toml 的 max_seed_sec 必須大於 0 且不超過 60 秒")
     if not 0 <= g.min_pitch < g.max_pitch <= 127:
