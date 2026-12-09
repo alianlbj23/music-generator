@@ -204,16 +204,18 @@ environments = [
   "sys_platform == 'win32' and platform_machine == 'AMD64'",
   "sys_platform == 'linux' and platform_machine == 'x86_64'",
   "sys_platform == 'linux' and platform_machine == 'aarch64'",
+  "sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 [tool.uv.sources]
 # ARM64（NVIDIA GB10）用 CUDA 13 的版本：CUDA 12.8 的 NVRTC 不認得這顆晶片，算頻譜會失敗
+# macOS（Apple 晶片）不符合任何一條，從 PyPI 安裝一般版本（用 Apple GPU／MPS）
 torch = [
-  { index = "pytorch-cu128", marker = "platform_machine != 'aarch64'" },
+  { index = "pytorch-cu128", marker = "sys_platform != 'darwin' and platform_machine != 'aarch64'" },
   { index = "pytorch-cu130", marker = "platform_machine == 'aarch64'" },
 ]
 torchaudio = [
-  { index = "pytorch-cu128", marker = "platform_machine != 'aarch64'" },
+  { index = "pytorch-cu128", marker = "sys_platform != 'darwin' and platform_machine != 'aarch64'" },
   { index = "pytorch-cu130", marker = "platform_machine == 'aarch64'" },
 ]
 
@@ -297,6 +299,8 @@ def _child_env() -> dict[str, str]:
         env.pop(key, None)
     env["PYTHONIOENCODING"] = "utf-8"
     env["WANDB_MODE"] = "disabled"
+    if sys.platform == "darwin":
+        env.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")  # Apple GPU 不支援的運算改用 CPU
     return env
 
 
@@ -338,6 +342,7 @@ class Status:
     code_ok: bool = False
     weights_ok: bool = False
     gpu_ok: bool = False
+    device: str = "cpu"  # 轉譜要用的裝置：cuda、mps 或 cpu
     details: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
@@ -360,6 +365,11 @@ try:
         info["vram_gb"] = round(torch.cuda.get_device_properties(0).total_memory / 1024**3, 1)
         x = torch.ones(8, device="cuda")
         info["cuda_op"] = float((x * 2).sum()) == 16.0
+    mps = getattr(torch.backends, "mps", None)
+    info["mps"] = bool(mps and mps.is_available())
+    if info["mps"] and not info["cuda"]:
+        x = torch.ones(8, device="mps")
+        info["mps_op"] = float((x * 2).sum().cpu()) == 16.0
     import transformers, pytorch_lightning, soundfile
     info["transformers"] = transformers.__version__
 except Exception as exc:
@@ -422,6 +432,11 @@ def check_status(verify_hash: bool = False) -> Status:
     if not yourmt3_python().is_file():
         st.problems.append("YourMT3 的獨立 Python 環境不存在")
         return st
+    return _check_env_status(st)
+
+
+def _check_env_status(st: Status) -> Status:
+    """啟動 YourMT3 環境的 Python，檢查套件與 GPU（NVIDIA CUDA 或 Apple MPS），結果寫進 st。"""
     try:
         info = _probe_env()
     except subprocess.TimeoutExpired:
@@ -437,15 +452,22 @@ def check_status(verify_hash: bool = False) -> Status:
         return st
     st.env_ok = True
     st.details.append(
-        f"環境：Python {info.get('python')}、PyTorch {info.get('torch')}（CUDA {info.get('cuda_build')}）"
+        f"環境：Python {info.get('python')}、PyTorch {info.get('torch')}（CUDA {info.get('cuda_build') or '無'}）"
     )
     if info.get("cuda") and info.get("cuda_op"):
         st.gpu_ok = True
+        st.device = "cuda"
         st.details.append(
             f"顯卡：{info.get('gpu')}（compute capability {info.get('cap')}，{info.get('vram_gb')} GB）"
         )
     elif info.get("cuda"):
         st.problems.append("抓得到顯卡但無法運算（PyTorch 可能不支援這張顯卡）")
+    elif info.get("mps") and info.get("mps_op"):
+        st.gpu_ok = True
+        st.device = "mps"
+        st.details.append("顯卡：Apple 晶片的 GPU（MPS）")
+    elif sys.platform == "darwin":
+        st.problems.append("YourMT3 環境抓不到 Apple GPU（MPS），會用 CPU，速度很慢")
     else:
         st.problems.append("YourMT3 環境抓不到 CUDA 顯卡（仍可用 CPU，但會很慢）")
     return st
@@ -672,8 +694,8 @@ def transcribe(
     timeout: float = TRANSCRIBE_TIMEOUT,
 ) -> Path:
     """用 YourMT3+ 把音檔轉成 MIDI（subprocess）；失敗丟 SetupError（繁中訊息）。"""
-    if device not in ("cuda", "cpu"):
-        raise ValueError("device 只能是 cuda 或 cpu")
+    if device not in ("cuda", "mps", "cpu"):
+        raise ValueError("device 只能是 cuda、mps 或 cpu")
     input_audio = Path(input_audio).resolve()
     output_mid = Path(output_mid).resolve()
     if not input_audio.is_file():
@@ -854,7 +876,7 @@ def _menu_test_run() -> None:
                 print(f"❌ 找不到檔案：{audio}")
                 return
         st = check_status()
-        device = "cuda" if st.gpu_ok else "cpu"
+        device = st.device
         if device == "cpu":
             print("⚠️ 抓不到可用的 GPU，改用 CPU（會比較慢）")
         print("轉譜中…（第一次載入模型約需 10～30 秒）")

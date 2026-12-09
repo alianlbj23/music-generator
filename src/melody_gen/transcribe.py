@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from melody_gen.config import CACHE_DIR, EXTERNAL_DIR
+from melody_gen.device import best_device
 from melody_gen.errors import InvalidInputError, ProcessingError
 from melody_gen.melody_cleanup import clean_melody
 from melody_gen.midi_utils import read_notes, to_monophonic, write_notes
@@ -80,15 +81,33 @@ def run_yourmt3(audio: Path, out_midi: Path) -> Path:
             "轉譜工具 YourMT3+ 還沒安裝。請在選單選「5. 安裝／修復轉譜工具」。"
         )
     out_midi.parent.mkdir(parents=True, exist_ok=True)
+    device = best_device()
+    proc = _run_runner(audio, out_midi, device)
+    if proc.returncode != 0 and device == "mps":
+        # Apple GPU（MPS）還有不支援的運算；失敗時改用 CPU 再試一次（比較慢但能完成）
+        log.warning("YourMT3 在 Apple GPU 上失敗，改用 CPU 重試：%s", proc.stderr.strip()[-300:])
+        proc = _run_runner(audio, out_midi, "cpu")
+    if proc.returncode != 0 or not out_midi.is_file():
+        tail = "\n".join(proc.stderr.strip().splitlines()[-20:])
+        log.error("YourMT3 失敗 rc=%s\n%s", proc.returncode, tail)
+        raise ProcessingError(
+            _RUNNER_EXIT_MESSAGES.get(proc.returncode, f"轉譜失敗（代碼 {proc.returncode}）")
+        )
+    return out_midi
+
+
+def _run_runner(audio: Path, out_midi: Path, device: str) -> subprocess.CompletedProcess:
     cmd = [
         # -I：隔離模式（不吃外部 PYTHONPATH）；它會忽略 PYTHONIOENCODING，所以另外用 -X utf8
         str(yourmt3_python()), "-I", "-X", "utf8", str(yourmt3_runner()),
-        "--input", str(audio), "--output", str(out_midi),
+        "--input", str(audio), "--output", str(out_midi), "--device", device,
     ]  # fmt: skip
     env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONPATH")}
     env["PYTHONIOENCODING"] = "utf-8"
+    if device == "mps":
+        env.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
     try:
-        proc = subprocess.run(
+        return subprocess.run(
             cmd,
             cwd=YOURMT3_HOME,
             capture_output=True,
@@ -100,13 +119,6 @@ def run_yourmt3(audio: Path, out_midi: Path) -> Path:
         )
     except subprocess.TimeoutExpired as exc:
         raise ProcessingError("轉譜逾時（超過 30 分鐘），歌曲可能太長") from exc
-    if proc.returncode != 0 or not out_midi.is_file():
-        tail = "\n".join(proc.stderr.strip().splitlines()[-20:])
-        log.error("YourMT3 失敗 rc=%s\n%s", proc.returncode, tail)
-        raise ProcessingError(
-            _RUNNER_EXIT_MESSAGES.get(proc.returncode, f"轉譜失敗（代碼 {proc.returncode}）")
-        )
-    return out_midi
 
 
 def audio_to_melody_midi(audio_path: str | Path, progress: Progress | None = None) -> Path:

@@ -136,12 +136,14 @@ cd C:\melody-gen
 | `updater.py` | 檢查 GitHub Releases、`update_project`（git pull + uv sync） |
 | `server_security.py` | 伺服器模式的資安邏輯：綁定位址檢查、argon2 密碼、登入鎖定、`data/server.json` 讀寫 |
 | `server_tls.py` | 自簽 HTTPS 憑證（`data/tls/`）與指紋 |
-| `server_mode.py` | 組出 Gradio `launch()` 參數、偵測位址；也是 `server.sh` 呼叫的指令（`status`／`set-password`／`run`…） |
+| `device.py` | 選運算裝置（CUDA → Apple GPU（MPS）→ CPU）；macOS 上在 import torch 之前設定 `PYTORCH_ENABLE_MPS_FALLBACK=1`（由 `melody_gen/__init__.py` 呼叫） |
+| `server_mode.py` | 組出 Gradio `launch()` 參數、偵測位址（Linux 用 `ip`，macOS 用 `ifconfig`）；也是 `server.sh` 呼叫的指令（`status`／`set-password`／`run`…） |
 | `scripts\menu.py` 等 | 互動選單（questionary） |
 | `scripts\server.py`、`server.sh` | 伺服器模式選單：前者用 questionary（start.bat 選單 6），後者用 bash `select`（只有終端機的 Linux 主機） |
 | `scripts\yourmt3_runner.py` | **GPL-3.0**，只在 YourMT3 環境裡執行 |
 | `scripts\hooks\` | pre-commit 用的檢查（只用標準函式庫） |
 | `scripts\bat_messages\` | start.bat 用的中文訊息 |
+| `start.command` | macOS 啟動檔（等同 start.bat）：檢查 Apple 晶片、Xcode Command Line Tools、uv，再跑 `scripts/menu.py`。必須相容 macOS 內建的 bash 3.2 |
 
 ---
 
@@ -176,7 +178,10 @@ cd C:\melody-gen
 | Ubuntu 上 `apt-get download fluidsynth` 回 401 Unauthorized | 預設候選版本來自 ESM（Ubuntu Pro）套件庫，沒訂閱不能下載。`setup_audio.download_targets` 會用 `apt-cache madison` 挑公開套件庫的版本。 |
 | 沒有圖形介面的 Linux 主機上 fluidsynth 啟動失敗，缺 `libSDL2-2.0.so.0` | 已把 `libsdl2-2.0-0` 加進下載解壓的套件清單。 |
 | 安裝 YourMT3 時偶爾 `Network is unreachable` | 主機沒有 IPv6 路由，某一次 IPv4 連線失敗後退到 IPv6 就會這樣。`_http_get` 已加上重試（最多 3 次）。 |
-| `uv lock` 解不出 macOS 的組合 | audio-separator 在 macOS arm64 上要求 torch 2.13 以上。`[tool.uv] environments` 只保留 Windows、Linux x86_64 和 Linux ARM64。 |
+| `uv lock` 解不出 macOS 的組合 | audio-separator 在 macOS arm64 上要求 torch 2.13 以上。主程式在 Mac 上改釘 PyPI 的 torch 2.13.0／torchvision 0.28.0（`sys_platform == 'darwin'` 的 marker），其他平台維持 2.11.0；CUDA index 的 sources marker 都排除 darwin。YourMT3 環境在 Mac 上用 PyPI 的 torch 2.8.0。 |
+| Mac 上 `uv sync` 編譯 `diffq` 失敗 | `diffq`（demucs 的相依）在 Mac 上只有原始碼套件，需要 C 編譯器。`start.command` 會先檢查 Xcode Command Line Tools，沒有就叫出安裝視窗。 |
+| Mac 上 Apple GPU 遇到不支援的運算 | `PYTORCH_ENABLE_MPS_FALLBACK=1` 讓那些運算改用 CPU；這個變數要在 import torch 之前設定，所以放在 `melody_gen/__init__.py`。YourMT3 子程序在 MPS 上失敗時，`transcribe.run_yourmt3` 會改用 `--device cpu` 重跑一次。 |
+| 從 Finder 雙擊 `start.command` 時找不到 uv 或 brew | Finder 開的終端機 PATH 很精簡。`start.command` 會補上 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`；`render.find_fluidsynth` 和 `setup_audio.find_brew` 也會找 Homebrew 的標準位置。 |
 | audio-separator 找不到 ffmpeg | `ffmpeg.ensure_ffmpeg()` 會把 imageio-ffmpeg 附的執行檔複製到 `tools\ffmpeg\`，並加進 PATH。 |
 | Gradio 的 `track_tqdm` 沒有作用 | `progress=gr.Progress(...)` 必須放在 `*args` **前面**，當位置參數，Gradio 才會注入。有測試 `test_progress_is_injected_by_gradio_for_both_handlers`。 |
 | 介面出現英文的「Value … greater than maximum」 | 這是 `gr.Number` 的 `minimum`／`maximum` 觸發的內建英文訊息。已經拿掉，改由 `load_seed` 用中文驗證。 |
@@ -225,6 +230,7 @@ gh pr create ... ; gh pr checks --watch ; gh pr merge --merge
 - 單旋律整理是「同時間只留最高音」，遇到和聲或第二聲部時可能選錯音。
 - 一次最多 8 首歌、5 個候選（`MAX_SONGS`、`MAX_CANDIDATES`）。
 - `outputs\sessions\` 不會自動清理。
+- **macOS 尚未在實機上驗證**（只驗證了 lockfile 解析、Mac 版 wheel 存在，以及單元測試和啟動檔分支的模擬）。第一次在 Mac 上跑時要確認：`uv sync` 成功、檢查環境顯示 MPS、YourMT3 安裝與轉譜、FluidSynth 試轉、生成速度。
 
 ---
 

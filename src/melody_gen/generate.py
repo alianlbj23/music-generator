@@ -32,6 +32,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from melody_gen.config import MODELS_DIR, load_config
+from melody_gen.device import best_device
 from melody_gen.errors import InvalidInputError
 from melody_gen.midi_utils import Note, clip_notes, read_notes, to_monophonic, write_notes
 from melody_gen.ranking import pick_best
@@ -141,11 +142,10 @@ def build_prompt(seeds: Sequence[Seed]) -> tuple[list[Note], float]:
 
 def load_model(device: str | None = None):
     """載入 AMT 模型（第一次會下載到 models/huggingface/，之後直接用快取）。"""
-    import torch
     from transformers import AutoModelForCausalLM
 
     if device is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = best_device()
     with _model_lock:
         if device not in _model_cache:
             log.info("載入模型 %s 到 %s", MODEL_ID, device)

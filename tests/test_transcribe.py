@@ -124,6 +124,63 @@ def test_interrupted_separation_is_not_reused_from_cache(tmp_path, monkeypatch):
     assert calls["n"] == 2  # 第二次要重新分離，不能用半成品
 
 
+# ---------------------------------------------------------------- 運算裝置（NVIDIA／Apple GPU／CPU）
+
+
+def _fake_runner(monkeypatch, tmp_path, fail_on=()):
+    """假的 YourMT3：記錄每次用的 --device；device 在 fail_on 裡就失敗。"""
+    py = tmp_path / "ymt" / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text("")
+    (tmp_path / "ymt" / "yourmt3_runner.py").write_text("")
+    monkeypatch.setattr(transcribe, "YOURMT3_HOME", tmp_path / "ymt")
+    monkeypatch.setattr(transcribe, "yourmt3_python", lambda: py)
+    devices = []
+
+    def fake_run(cmd, **kwargs):
+        device = cmd[cmd.index("--device") + 1]
+        devices.append(device)
+        if device in fail_on:
+            return transcribe.subprocess.CompletedProcess(cmd, 4, "", "RuntimeError: MPS op")
+        out = Path(cmd[cmd.index("--output") + 1])
+        write_notes([Note(0, 1, 60)], out)
+        return transcribe.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(transcribe.subprocess, "run", fake_run)
+    return devices
+
+
+@pytest.mark.parametrize("device", ["cuda", "mps", "cpu"])
+def test_run_yourmt3_uses_the_best_device(tmp_path, monkeypatch, device):
+    devices = _fake_runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(transcribe, "best_device", lambda: device)
+    transcribe.run_yourmt3(tmp_path / "v.wav", tmp_path / "o.mid")
+    assert devices == [device]
+
+
+def test_apple_gpu_failure_retries_on_cpu(tmp_path, monkeypatch):
+    devices = _fake_runner(monkeypatch, tmp_path, fail_on=("mps",))
+    monkeypatch.setattr(transcribe, "best_device", lambda: "mps")
+    out = transcribe.run_yourmt3(tmp_path / "v.wav", tmp_path / "o.mid")
+    assert devices == ["mps", "cpu"] and out.is_file()
+
+
+def test_cuda_failure_is_not_retried(tmp_path, monkeypatch):
+    devices = _fake_runner(monkeypatch, tmp_path, fail_on=("cuda",))
+    monkeypatch.setattr(transcribe, "best_device", lambda: "cuda")
+    with pytest.raises(transcribe.ProcessingError):
+        transcribe.run_yourmt3(tmp_path / "v.wav", tmp_path / "o.mid")
+    assert devices == ["cuda"]
+
+
+def test_cpu_retry_failure_is_reported(tmp_path, monkeypatch):
+    devices = _fake_runner(monkeypatch, tmp_path, fail_on=("mps", "cpu"))
+    monkeypatch.setattr(transcribe, "best_device", lambda: "mps")
+    with pytest.raises(transcribe.ProcessingError):
+        transcribe.run_yourmt3(tmp_path / "v.wav", tmp_path / "o.mid")
+    assert devices == ["mps", "cpu"]
+
+
 def test_melody_is_cleaned_after_transcription(tmp_path, fake_pipeline, monkeypatch):
     from melody_gen.midi_utils import Note, write_notes
 

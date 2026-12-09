@@ -26,6 +26,11 @@ SAMPLE_RATE = 44100
 RENDER_TIMEOUT_SEC = 120
 
 
+# PATH 找不到時再看這些資料夾：macOS 的 Homebrew（Apple 晶片／Intel）。
+# 從 Finder 雙擊啟動時，PATH 可能沒有包含 Homebrew。
+EXTRA_BIN_DIRS = [Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+
+
 class AudioToolMissing(ProcessingError):
     """FluidSynth 或 SoundFont 沒裝好。"""
 
@@ -42,6 +47,10 @@ def find_fluidsynth() -> Path:
     found = shutil.which("fluidsynth")
     if found:
         return Path(found)
+    for d in EXTRA_BIN_DIRS:
+        cand = d / exe
+        if cand.is_file():
+            return cand
     raise AudioToolMissing(
         "找不到 FluidSynth。請在選單選「安裝／修復音訊工具」，或執行 scripts/setup_audio.py"
     )

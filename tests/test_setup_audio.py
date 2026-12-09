@@ -65,3 +65,44 @@ def test_package_only_available_from_esm_is_left_to_apt(audio_mod):
 def test_malformed_lines_are_ignored(audio_mod):
     text = "garbage\n\npkg | 1.0\n | | \npkg | 2.0 | http://archive.ubuntu.com/ubuntu x Packages\n"
     assert audio_mod.download_targets(["pkg"], text) == ["pkg=2.0"]
+
+
+# ---------------------------------------------------------------- macOS：用 Homebrew 安裝
+
+
+def test_macos_installs_fluidsynth_with_homebrew(audio_mod, monkeypatch):
+    calls = []
+    monkeypatch.setattr(audio_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(audio_mod, "find_brew", lambda: "/opt/homebrew/bin/brew")
+    monkeypatch.setattr(
+        audio_mod.subprocess, "run", lambda cmd, **kw: calls.append((cmd, kw.get("timeout")))
+    )
+    audio_mod.install_fluidsynth()
+    assert calls == [
+        (["/opt/homebrew/bin/brew", "install", "fluidsynth"], audio_mod.BREW_TIMEOUT_SEC)
+    ]
+
+
+def test_macos_without_homebrew_explains_what_to_do(audio_mod, monkeypatch):
+    monkeypatch.setattr(audio_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(audio_mod, "find_brew", lambda: None)
+    with pytest.raises(RuntimeError, match="brew.sh"):
+        audio_mod.install_fluidsynth()
+
+
+def test_find_brew_checks_standard_locations(audio_mod, monkeypatch, tmp_path):
+    brew = tmp_path / "bin" / "brew"
+    brew.parent.mkdir()
+    brew.write_text("")
+    brew.chmod(0o755)
+    monkeypatch.setattr(audio_mod.shutil, "which", lambda name: None)
+    monkeypatch.setattr(audio_mod, "BREW_DIRS", [tmp_path / "nowhere", tmp_path / "bin"])
+    assert audio_mod.find_brew() == str(brew)
+    monkeypatch.setattr(audio_mod, "BREW_DIRS", [tmp_path / "nowhere"])
+    assert audio_mod.find_brew() is None
+
+
+def test_unsupported_platform_is_rejected(audio_mod, monkeypatch):
+    monkeypatch.setattr(audio_mod.sys, "platform", "sunos5")
+    with pytest.raises(RuntimeError, match="macOS"):
+        audio_mod.install_fluidsynth()

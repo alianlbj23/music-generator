@@ -31,7 +31,9 @@ def ensure_ffmpeg() -> Path:
         try:
             import imageio_ffmpeg
         except ImportError as exc:
-            raise ProcessingError("找不到 ffmpeg，請重新執行 start.bat 安裝相依套件") from exc
+            raise ProcessingError(
+                "找不到 ffmpeg，請重新執行啟動檔（Windows：start.bat；Mac：start.command）安裝相依套件"
+            ) from exc
         src = Path(imageio_ffmpeg.get_ffmpeg_exe())
         FFMPEG_DIR.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, exe)

@@ -65,18 +65,32 @@ def detect_addresses() -> list[tuple[str, str]]:
             found.append(sock.getsockname()[0])
     except OSError as exc:
         log.debug("偵測對外位址失敗：%s", exc)
-    # Linux：主機名稱常只對應到 127.0.1.1，另外問 ip 指令才看得到 VPN 介面
-    ip_cmd = shutil.which("ip") if sys.platform.startswith("linux") else None
-    if ip_cmd:
-        try:
-            proc = subprocess.run(
-                [ip_cmd, "-4", "-o", "addr", "show"],
-                capture_output=True, text=True, timeout=_CMD_TIMEOUT_SEC, check=False,
-            )  # fmt: skip
-            found += re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)/", proc.stdout)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            log.debug("ip addr 失敗：%s", exc)
+    found += _interface_addresses()
     return filter_bindable(found)
+
+
+def _interface_addresses() -> list[str]:
+    """問作業系統的網路介面清單：主機名稱和預設路由都看不到 VPN（例如 Tailscale）的位址。
+
+    Linux 用 `ip -4 -o addr show`（主機名稱常只對應到 127.0.1.1），macOS 用 `ifconfig`。
+    """
+    if sys.platform.startswith("linux"):
+        tool, args = shutil.which("ip"), ["-4", "-o", "addr", "show"]
+    elif sys.platform == "darwin":
+        tool, args = shutil.which("ifconfig"), []
+    else:
+        return []
+    if not tool:
+        return []
+    try:
+        proc = subprocess.run(
+            [tool, *args], capture_output=True, text=True, timeout=_CMD_TIMEOUT_SEC, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.debug("列出網路介面失敗：%s", exc)
+        return []
+    # ip 的格式是「inet 1.2.3.4/24」，ifconfig 是「inet 1.2.3.4 netmask …」；inet6 不會被比對到
+    return re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)\b", proc.stdout)
 
 
 def server_url(address: str, port: int, https: bool) -> str:
