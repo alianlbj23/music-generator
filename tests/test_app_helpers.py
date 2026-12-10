@@ -146,14 +146,15 @@ def test_run_generation_output_wiring(tmp_path, monkeypatch):
         return out
 
     monkeypatch.setattr(gen_mod, "generate", fake_generate)
-    result = app_mod.run_generation([song], 10, 0.95, 2, 7, _no_progress, 0, 8)
-    assert len(result) == 1 + app_mod.MAX_CANDIDATES * 6
+    result = app_mod.run_generation([song], app_mod.MODE_CLIP, 10, 0.95, 2, 7, _no_progress, 0, 8)
+    assert len(result) == 1 + app_mod.MAX_CANDIDATES * app_mod.CAND_WIDTH
     assert "7" in result[0]
-    first = result[1:7]
+    w = app_mod.CAND_WIDTH
+    first = result[1 : 1 + w]
     assert first[2].endswith("candidate_1.mid")  # 下載 MIDI
-    assert first[4].endswith(".png")  # 鋼琴卷軸
-    assert "小星星" in first[5]  # 相似度表格
-    assert "沒有生成出音符" in result[7 + 5]  # 第 2 個候選是空的
+    assert first[5].endswith(".png")  # 鋼琴卷軸
+    assert "小星星" in first[6]  # 相似度表格
+    assert "沒有生成出音符" in result[1 + w + 6]  # 第 2 個候選是空的
 
 
 def test_run_generation_failure_puts_reason_in_status_line(tmp_path, monkeypatch):
@@ -163,8 +164,8 @@ def test_run_generation_failure_puts_reason_in_status_line(tmp_path, monkeypatch
     song = app_mod.Song("小星星", str(midi), None, 24.0)
     warnings = []
     monkeypatch.setattr(app_mod.gr, "Warning", warnings.append)
-    result = app_mod.run_generation([song], 10, 0.95, 2, 7, _no_progress, 500, 5)
-    assert len(result) == 1 + app_mod.MAX_CANDIDATES * 6
+    result = app_mod.run_generation([song], app_mod.MODE_CLIP, 10, 0.95, 2, 7, _no_progress, 500, 5)
+    assert len(result) == 1 + app_mod.MAX_CANDIDATES * app_mod.CAND_WIDTH
     status = result[0]
     assert status.startswith("❌") and "「小星星」" in status and "建議" in status
     assert warnings and warnings[0] in status  # 右上角跳出同樣的訊息
@@ -177,7 +178,7 @@ def test_run_generation_failure_puts_reason_in_status_line(tmp_path, monkeypatch
 
 def test_run_generation_without_songs_explains_in_status_line(monkeypatch):
     monkeypatch.setattr(app_mod.gr, "Warning", lambda msg: None)
-    result = app_mod.run_generation([], 10, 0.95, 2, 7, _no_progress)
+    result = app_mod.run_generation([], app_mod.MODE_CLIP, 10, 0.95, 2, 7, _no_progress)
     assert "請先上傳" in result[0]
 
 
@@ -373,7 +374,9 @@ def test_run_generation_aligns_keys_of_multiple_songs_and_says_so(tmp_path, monk
         return [GeneratedMelody([], None)]
 
     monkeypatch.setattr(gen_mod, "generate", fake_generate)
-    result = app_mod.run_generation(songs, 10, 0.9, 1, 7, _no_progress, 0, 7, 0, 7)
+    result = app_mod.run_generation(
+        songs, app_mod.MODE_CLIP, 10, 0.9, 1, 7, _no_progress, 0, 7, 0, 7
+    )
     assert seen["pitches"][1] == seen["pitches"][0] == scale  # 歌B 被移回歌A 的調
     assert seen["oversample"] == app_mod.load_config().generation.oversample
     assert "歌B" in result[0] and "移低 2 個半音" in result[0]

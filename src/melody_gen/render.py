@@ -99,26 +99,44 @@ def render_wav(
     with tempfile.TemporaryDirectory() as tmp:
         tmp_midi = Path(tmp) / "render.mid"
         write_notes(notes, tmp_midi, program=program)
-        cmd = [
-            str(fluidsynth), "-ni", "-q",
-            "-g", str(gain),
-            "-r", str(SAMPLE_RATE),
-            "-T", "wav",
-            "-F", str(wav_path),
-            str(sf2), str(tmp_midi),
-        ]  # fmt: skip
-        log.debug("render: %s", cmd)
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=RENDER_TIMEOUT_SEC,
-                env=_fluidsynth_env(fluidsynth),
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise ProcessingError("FluidSynth 轉檔逾時") from exc
+        _run_fluidsynth(fluidsynth, sf2, tmp_midi, wav_path, gain)
+    return wav_path
+
+
+def render_arrangement(
+    midi_path: str | Path, wav_path: str | Path, soundfont: Path | None = None, gain: float = 0.6
+) -> Path:
+    """照 MIDI 裡原本的音色渲染（旋律＋伴奏的試聽版用）。"""
+    midi_path, wav_path = Path(midi_path), Path(wav_path)
+    if not midi_path.is_file():
+        raise FileNotFoundError(f"找不到 MIDI 檔：{midi_path}")
+    fluidsynth = find_fluidsynth()
+    sf2 = soundfont or find_soundfont()
+    wav_path.parent.mkdir(parents=True, exist_ok=True)
+    _run_fluidsynth(fluidsynth, sf2, midi_path, wav_path, gain)
+    return wav_path
+
+
+def _run_fluidsynth(fluidsynth: Path, sf2: Path, midi: Path, wav_path: Path, gain: float) -> None:
+    cmd = [
+        str(fluidsynth), "-ni", "-q",
+        "-g", str(gain),
+        "-r", str(SAMPLE_RATE),
+        "-T", "wav",
+        "-F", str(wav_path),
+        str(sf2), str(midi),
+    ]  # fmt: skip
+    log.debug("render: %s", cmd)
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=RENDER_TIMEOUT_SEC,
+            env=_fluidsynth_env(fluidsynth),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ProcessingError("FluidSynth 轉檔逾時") from exc
     if proc.returncode != 0 or not wav_path.is_file() or wav_path.stat().st_size <= 44:
         log.error("fluidsynth 失敗 rc=%s stderr=%s", proc.returncode, proc.stderr[-2000:])
         raise ProcessingError(f"FluidSynth 轉檔失敗（代碼 {proc.returncode}）")
-    return wav_path
