@@ -380,3 +380,46 @@ def test_run_generation_aligns_keys_of_multiple_songs_and_says_so(tmp_path, monk
     assert seen["pitches"][1] == seen["pitches"][0] == scale  # 歌B 被移回歌A 的調
     assert seen["oversample"] == app_mod.load_config().generation.oversample
     assert "歌B" in result[0] and "移低 2 個半音" in result[0]
+
+
+def test_run_song_generation_output_wiring(tmp_path, monkeypatch):
+    """整首歌模式：試聽是伴奏版、MIDI 是單旋律、多一個伴奏版 MIDI 下載、說明裡有曲式。"""
+    import melody_gen.fullsong as fs
+    import melody_gen.generate as gen_mod
+    import melody_gen.render as render_mod
+    from melody_gen.rhythm import Grid
+    from melody_gen.sampler import Event
+    from melody_gen.song import FormSlot, GeneratedSong, Tonality
+
+    midi = write_sample("twinkle", tmp_path / "t.mid")
+    song = app_mod.Song("小星星", str(midi), None, 24.0, source=str(midi))
+    calls = []
+
+    def fake_compose(inputs, settings, seed, out_dir, model, progress, name):
+        calls.append((len(inputs), seed, settings.drafts))
+        grid = Grid(20)
+        events = [Event(i * 40, 40, 60 + i % 5) for i in range(40)]
+        g = GeneratedSong(
+            events, grid, Tonality(0, "major"), [(FormSlot("verse", "主歌 1"), 0, 1600)]
+        )
+        notes = fs.to_notes(events)
+        melody = gen_mod.write_notes(notes, out_dir / f"{name}.mid")
+        band = gen_mod.write_notes(notes, out_dir / f"{name}_band.mid")
+        return fs.FullSongResult(g, notes, melody, band, fs.describe(g))
+
+    monkeypatch.setattr(fs, "compose", fake_compose)
+    monkeypatch.setattr(gen_mod, "load_model", lambda: object())
+    monkeypatch.setattr(render_mod, "render_arrangement", lambda midi, wav: wav)
+    result = app_mod.run_generation([song], app_mod.MODE_SONG, 10, 0.95, 2, 7, _no_progress, 0, 20)
+    w = app_mod.CAND_WIDTH
+    assert len(result) == 1 + app_mod.MAX_CANDIDATES * w
+    assert result[0].startswith("✅"), result[0]
+    assert calls == [
+        (1, 7, app_mod.load_config().generation.song_drafts),
+        (1, 8, app_mod.load_config().generation.song_drafts),
+    ]
+    first = result[1 : 1 + w]
+    assert first[2].endswith("candidate_1.mid")
+    assert "candidate_1_band.mid" in str(first[4].value) and first[4].visible
+    assert "曲式" in first[6] and "小星星" in first[6]
+    assert result[1 + 2 * w].visible is False  # 第 3 個候選不顯示

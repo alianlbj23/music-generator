@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median
 
@@ -23,6 +23,7 @@ from melody_gen.rhythm import (
     QuantizedSeed,
     beats_from_audio,
     beats_from_notes,
+    choose_tempo_octave,
     grid_for_bpm,
     quantize,
     to_notes,
@@ -153,6 +154,7 @@ def prepare_seeds(inputs: Sequence[SongInput]) -> tuple[list[QuantizedSeed], Gri
     """量化每首歌的種子；速度用第一首歌在種子範圍附近的拍點決定。"""
     if not inputs:
         raise InvalidInputError("至少需要一首歌")
+    inputs = [replace(s, beats=choose_tempo_octave(s.beats, s.notes)) for s in inputs]
     first = inputs[0]
     beats = first.beats
     near = beats[(beats >= first.start - 10) & (beats <= first.start + first.length + 10)]

@@ -7,7 +7,7 @@ import pytest
 
 from melody_gen.accompany import choose_chords, write_arrangement
 from melody_gen.midi_utils import Note, read_notes
-from melody_gen.rhythm import Grid, downbeat_phase, fold_bpm, grid_for_bpm, quantize
+from melody_gen.rhythm import Grid, choose_tempo_octave, downbeat_phase, grid_for_bpm, quantize
 from melody_gen.sampler import PAD_TICKS, AmtSampler, Event, NoteRule, pad_events
 from melody_gen.song import (
     CHORUS,
@@ -113,15 +113,36 @@ def test_kv_cache_is_reused():
 
 
 def test_grid_tempos_are_exact_on_10ms_ticks():
-    for bpm in (68, 76, 92, 120, 128, 150, 180):
+    for bpm in (58, 68, 76, 92, 120, 128, 150, 180):
         g = grid_for_bpm(bpm)
-        assert abs(g.bpm - fold_bpm(bpm)) / fold_bpm(bpm) < 0.045
+        assert abs(g.bpm - bpm) / bpm < 0.045
         assert g.step * 4 * g.bpm == pytest.approx(6000)
 
 
-def test_fold_bpm_handles_double_and_half_time():
-    assert fold_bpm(152) == pytest.approx(76)
-    assert fold_bpm(40) == pytest.approx(80)
+def _melody(ioi: float, count: int = 80) -> list[Note]:
+    return [Note(1.0 + i * ioi, 1.0 + i * ioi + ioi * 0.9, 60 + i % 5) for i in range(count)]
+
+
+def test_ballad_detected_at_double_time_uses_half_tempo():
+    """librosa 把 65 BPM 的慢歌抓成 130：旋律以 8 分音符為主，應該選回 65。"""
+    beats = np.arange(0.0, 60.0, 60 / 130)
+    chosen = choose_tempo_octave(beats, _melody(60 / 65 / 2))
+    assert 60 / np.median(np.diff(chosen)) == pytest.approx(65, rel=0.02)
+
+
+def test_uptempo_song_with_sixteenths_keeps_fast_tempo():
+    """140 BPM 的快歌，旋律有很多 16 分音符：用一半的速度格線放不下，維持 140。"""
+    beats = np.arange(0.0, 60.0, 60 / 140)
+    chosen = choose_tempo_octave(beats, _melody(60 / 140 / 4))
+    assert 60 / np.median(np.diff(chosen)) == pytest.approx(140, rel=0.02)
+
+
+def test_half_tempo_picks_beats_aligned_with_melody():
+    beats = np.arange(0.0, 60.0, 0.4)  # 150 BPM
+    # 旋律的長音都落在奇數拍點（0.4、1.2、2.0…）上
+    notes = [Note(0.4 + i * 0.8, 0.4 + i * 0.8 + 0.7, 60 + i % 3) for i in range(40)]
+    chosen = choose_tempo_octave(beats, notes)
+    assert chosen[0] == pytest.approx(0.4)
 
 
 def test_downbeat_phase_prefers_long_notes_on_strong_beats():

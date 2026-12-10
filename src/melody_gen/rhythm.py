@@ -20,7 +20,12 @@ from melody_gen.sampler import Event
 
 log = logging.getLogger(__name__)
 
-MIN_BPM, MAX_BPM = 66.0, 140.0  # 速度折回這個範圍（倍速、半速誤判很常見）
+# 拍點的倍速、半速誤判很常見（librosa 常把 70 BPM 的慢歌抓成 140）。先把速度折到
+# 100～200 BPM，再看旋律決定要不要用一半的速度：見 choose_tempo_octave。
+FAST_MIN, FAST_MAX = 100.0, 200.0
+SLOW_MIN = 56.0
+# 用慢的速度時，比 0.75 個 16 分音符還短的音超過這個比例，就代表格線太粗、要用快的速度
+TOO_FAST_RATIO = 0.15
 STEPS_PER_BEAT = 4  # 16 分音符
 BEATS_PER_BAR = 4  # 只支援 4/4
 STEPS_PER_BAR = STEPS_PER_BEAT * BEATS_PER_BAR
@@ -50,35 +55,65 @@ class Grid:
 
 
 def grid_for_bpm(bpm: float) -> Grid:
-    """選一個 16 分音符剛好是整數 tick 的速度，離原曲速度最近。"""
-    bpm = fold_bpm(bpm)
-    return Grid(max(10, min(23, round(1500.0 / bpm))))
-
-
-def fold_bpm(bpm: float) -> float:
+    """選一個 16 分音符剛好是整數 tick 的速度，離 bpm 最近（bpm 應該已經選好倍速）。"""
     if not math.isfinite(bpm) or bpm <= 0:
-        return 100.0
-    while bpm >= MAX_BPM:
-        bpm /= 2
-    while bpm < MIN_BPM:
-        bpm *= 2
-    return bpm
+        bpm = 100.0
+    return Grid(max(8, min(27, round(1500.0 / bpm))))
 
 
-def _fold_beats(beats: np.ndarray) -> np.ndarray:
-    """拍點太密（倍速）就隔一個取一個；太疏（半速）就在中間補一拍。"""
-    if len(beats) < 4:
-        return beats
-    for _ in range(3):
-        bpm = 60.0 / float(np.median(np.diff(beats)))
-        if bpm >= MAX_BPM:
-            beats = beats[::2]
-        elif bpm < MIN_BPM:
+def _bpm(beats: np.ndarray) -> float:
+    return 60.0 / float(np.median(np.diff(beats)))
+
+
+def _to_fast(beats: np.ndarray) -> np.ndarray:
+    """把拍點調到 100～200 BPM：太疏就在中間補一拍，太密就隔一個取一個。"""
+    for _ in range(4):
+        if len(beats) < 4:
+            break
+        bpm = _bpm(beats)
+        if bpm < FAST_MIN:
             mids = (beats[:-1] + beats[1:]) / 2
             beats = np.sort(np.concatenate([beats, mids]))
+        elif bpm >= FAST_MAX:
+            beats = beats[::2]
         else:
             break
     return beats
+
+
+def _onset_alignment(beats: np.ndarray, notes: Sequence[Note]) -> float:
+    """起音落在拍點附近（±8% 拍長）的權重總和；長音權重較高。"""
+    if len(beats) < 2 or not notes:
+        return 0.0
+    period = float(np.median(np.diff(beats)))
+    starts = np.array([n.start for n in notes])
+    weights = np.array([min(n.end - n.start, 1.0) + 0.2 for n in notes])
+    idx = np.clip(np.searchsorted(beats, starts), 1, len(beats) - 1)
+    nearest = np.minimum(np.abs(starts - beats[idx - 1]), np.abs(starts - beats[idx]))
+    return float(weights[nearest <= 0.08 * period].sum())
+
+
+def choose_tempo_octave(beats: np.ndarray, notes: Sequence[Note]) -> np.ndarray:
+    """決定用快的還是慢的（一半）速度，回傳對應的拍點。
+
+    單看拍點分不出倍速，所以看旋律：預設用慢的速度（流行歌的慢歌很多，而且一小節比較長、
+    樂句比較自然）；但如果慢速下有很多音比 16 分音符還短，格線放不下，就用快的速度。
+    改用慢速時隔一個拍點取一個，取哪一組看哪一組和旋律的起音比較對齊。
+    """
+    if len(beats) < 8:
+        return beats
+    fast = _to_fast(np.asarray(beats, dtype=float))
+    slow_bpm = _bpm(fast) / 2
+    if slow_bpm < SLOW_MIN or len(notes) < 8:
+        return fast
+    starts = np.array(sorted(n.start for n in notes))
+    ioi = np.diff(starts)
+    ioi = ioi[ioi > 0.02]
+    sixteenth_slow = 60.0 / slow_bpm / STEPS_PER_BEAT
+    if len(ioi) and float(np.mean(ioi < 0.75 * sixteenth_slow)) > TOO_FAST_RATIO:
+        return fast
+    halves = [fast[0::2], fast[1::2]]
+    return max(halves, key=lambda b: _onset_alignment(b, notes))
 
 
 def beats_from_audio(path: str | Path) -> np.ndarray:
@@ -87,7 +122,7 @@ def beats_from_audio(path: str | Path) -> np.ndarray:
 
     y, sr = librosa.load(str(path), sr=22050, mono=True)
     _, beats = librosa.beat.beat_track(y=y, sr=sr, units="time")
-    return _fold_beats(np.asarray(beats, dtype=float))
+    return np.asarray(beats, dtype=float)
 
 
 def beats_from_notes(notes: Sequence[Note]) -> np.ndarray:
@@ -103,7 +138,7 @@ def beats_from_notes(notes: Sequence[Note]) -> np.ndarray:
     for n in notes:
         env[int(n.start * fps)] += 1.0 + min(n.end - n.start, 1.0)
     _, beats = librosa.beat.beat_track(onset_envelope=env, sr=sr, hop_length=hop, units="time")
-    return _fold_beats(np.asarray(beats, dtype=float))
+    return np.asarray(beats, dtype=float)
 
 
 def _beat_position(times: np.ndarray, beats: np.ndarray) -> np.ndarray:
