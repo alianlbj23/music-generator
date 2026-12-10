@@ -175,6 +175,7 @@ class GeneratedSong:
     tonality: Tonality
     form: list[tuple[FormSlot, int, int]]  # （段落, 起點 tick, 終點 tick）
     sections: dict[str, list[Event]] = field(default_factory=dict)  # 不重複的段落（從 0 開始）
+    checks: dict[str, list[str]] = field(default_factory=dict)  # 段落名稱 → 沒通過的門檻
 
     @property
     def seconds(self) -> float:
@@ -257,11 +258,13 @@ def _pitch_filter(
     cadence: frozenset[int] | None = None,
     stable: frozenset[int] | None = None,
     onset: int | None = None,
+    leaps_per_bar: int = 1,
 ) -> frozenset[int]:
     """依前面的旋律，刪掉聽起來不像人聲旋律的下一個音。重要性高的限制先套用。
 
     cadence：句尾音允許的音級；stable：找不到夠近的 cadence 音時，退而求其次的穩定音級。
     onset：這個音的起音（用來檢查同一小節裡的跳進與轉折次數）。
+    leaps_per_bar：一小節最多幾次跳進（副歌是 2，讓它有空間跳到高點）。
     """
     prev = _notes(history)[-8:]
     allowed = set(candidates)
@@ -271,12 +274,12 @@ def _pitch_filter(
         return frozenset(allowed)
     last = prev[-1]
     allowed = _keep(allowed, {p for p in allowed if abs(p - last.pitch) <= MAX_LEAP})
-    # 跳進要像人聲：前後兩個音都夠長，而且一小節最多一次
+    # 跳進要像人聲：前後兩個音都夠長，而且一小節最多 leaps_per_bar 次
     in_bar = _same_bar(prev, onset, grid) if onset is not None else []
     bar_leaps = sum(
         1 for a, b in zip(in_bar, in_bar[1:], strict=False) if abs(b.pitch - a.pitch) >= LEAP
     )
-    if dur < 2 * grid.step or last.dur < 2 * grid.step or bar_leaps >= 1:
+    if dur < 2 * grid.step or last.dur < 2 * grid.step or bar_leaps >= leaps_per_bar:
         allowed = _keep(allowed, {p for p in allowed if abs(p - last.pitch) < LEAP})
     if len(prev) >= 2:
         step = last.pitch - prev[-2].pitch
@@ -303,7 +306,8 @@ def _pitch_filter(
             break
         run += 1
     limit = MAX_SAME_RUN - (1 if dur <= grid.step else 0)
-    if run >= limit:
+    stuck = run >= limit
+    if stuck:
         allowed = _keep(allowed, allowed - {last.pitch})
     recent = [e.pitch for e in prev[-4:]]
     if len(recent) == 4 and len(set(recent)) <= 2:  # 只在兩個音之間打轉：換第三個音
@@ -314,6 +318,8 @@ def _pitch_filter(
         if stable:
             options.append((stable, MAX_LEAP))
         pool = allowed | {p for p in candidates if abs(p - last.pitch) <= MAX_LEAP}
+        if stuck:  # 句尾音也不能讓同一個音連續太多次
+            pool = _keep(pool, pool - {last.pitch})
         for pcs, reach in options:
             near = {p for p in pool if p % 12 in pcs and abs(p - last.pitch) <= reach}
             if near:
@@ -322,7 +328,12 @@ def _pitch_filter(
 
 
 def _onset_filter(
-    times: list[int], history: Sequence[Event], grid: Grid, in_phrase: bool, cadence_zone: int
+    times: list[int],
+    history: Sequence[Event],
+    grid: Grid,
+    in_phrase: bool,
+    cadence_zone: int,
+    max_per_bar: int = MAX_NOTES_PER_BAR,
 ) -> list[int]:
     """刪掉會讓節奏「落拍」或太擠的起音位置。"""
     prev = _notes(history)
@@ -344,8 +355,8 @@ def _onset_filter(
             return any(t - h > eighth for h in range(first, t, half))
 
         out = [t for t in out if not swallows_strong_beat(t)] or out
-    # 一小節最多 MAX_NOTES_PER_BAR 個音：滿了就跳到下一小節
-    out = [t for t in out if len(_same_bar(prev, t, grid)) < MAX_NOTES_PER_BAR] or out
+    # 一小節最多 max_per_bar 個音：滿了就跳到下一小節
+    out = [t for t in out if len(_same_bar(prev, t, grid)) < max_per_bar] or out
     # 句尾音落在 8 分音符的位置（不要在 16 分反拍上收尾）
     return [t for t in out if t < cadence_zone or not offbeat(t)] or out
 
@@ -369,6 +380,8 @@ class _Phrase:
     zone_beats: float  # 句尾音最早在換氣前幾拍開始
     stable: frozenset[int] = frozenset()  # 句尾找不到夠近的 cadence 音時改用的穩定音級
     max_sixteenth_run: int = MAX_SIXTEENTH_RUN
+    max_per_bar: int = MAX_NOTES_PER_BAR
+    leaps_per_bar: int = 1
 
 
 def _sample_phrase(
@@ -409,7 +422,7 @@ def _sample_phrase(
         in_phrase = bool(notes)
 
         def onset_rule(times: list[int], in_phrase=in_phrase) -> list[int]:
-            return _onset_filter(times, sampler.events, grid, in_phrase, zone)
+            return _onset_filter(times, sampler.events, grid, in_phrase, zone, ph.max_per_bar)
 
         def dur_rule(onset: int) -> list[int]:
             if onset >= zone:
@@ -420,7 +433,14 @@ def _sample_phrase(
         def pitch_rule(onset: int, dur: int) -> frozenset[int]:
             cadence = ph.cadence if onset >= zone else None
             return _pitch_filter(
-                sampler.events, ph.pitches, dur, grid, cadence, ph.stable or None, onset
+                sampler.events,
+                ph.pitches,
+                dur,
+                grid,
+                cadence,
+                ph.stable or None,
+                onset,
+                ph.leaps_per_bar,
             )
 
         e = sampler.sample_note(
@@ -541,7 +561,7 @@ def section_metrics(events: Sequence[Event], grid: Grid, plan: SectionPlan) -> d
         "offbeats": _ramp(offbeats, 0.55, 0.40),
         "anchored": _ramp(anchored / (bars * 2), 0.5, 0.8),
         "leaps": _ramp(recovered / len(leaps), 0.3, 0.7) if leaps else 1.0,
-        "density": _ramp(per_bar, 1.5, 3.0)
+        "density": _ramp(per_bar, *((2.5, 4.0) if plan.key == "verse" else (1.5, 3.0)))
         * _ramp(per_bar, 9.0 if chorus else 9.5, 6.5 if chorus else 7.0),
         "coverage": _ramp(_coverage(notes, grid, bars), 0.2, 0.4),
         "contrast": _ramp(_inner_contrast(events, plan, grid), 0.2, 0.6),
@@ -599,6 +619,116 @@ def chorus_lift(
     chorus_density = len(_notes(chorus)) / CHORUS.bars
     calmer = _ramp(0.85 * verse_density - chorus_density, -2.0, 0.0)
     return score * held * (0.4 + 0.6 * calmer)
+
+
+# ---------------------------------------------------------------- 硬性門檻
+
+
+def _rhythms(events: Sequence[Event], grid: Grid) -> list[tuple[int, ...]]:
+    """每小節的節奏型：小節裡每個音的起音位置（16 分音符為單位）。"""
+    bars: dict[int, list[int]] = {}
+    for e in _notes(events):
+        bars.setdefault(e.onset // grid.bar, []).append((e.onset % grid.bar) // grid.step)
+    return [tuple(v) for v in bars.values()]
+
+
+def rhythm_overlap(events: Sequence[Event], other: Sequence[Event], grid: Grid) -> float:
+    """events 有幾成的小節，節奏型和 other 某一小節完全一樣。"""
+    mine = _rhythms(events, grid)
+    seen = set(_rhythms(other, grid))
+    return sum(1 for r in mine if r in seen) / len(mine) if mine else 0.0
+
+
+def _grams(events: Sequence[Event], grid: Grid, n: int = 4) -> list[tuple]:
+    notes = _notes(events)
+    return [
+        (
+            tuple(e.pitch for e in notes[i : i + n]),
+            tuple(
+                (b.onset - a.onset) // grid.step
+                for a, b in zip(notes[i : i + n], notes[i + 1 : i + n], strict=False)
+            ),
+        )
+        for i in range(len(notes) - n + 1)
+    ]
+
+
+def phrase_overlap(events: Sequence[Event], other: Sequence[Event], grid: Grid) -> float:
+    """events 裡連續 4 個音（音高和間隔都一樣）出現在 other 的比例。"""
+    mine = _grams(events, grid)
+    seen = set(_grams(other, grid))
+    return sum(1 for g in mine if g in seen) / len(mine) if mine else 0.0
+
+
+CHORUS_DENSITY = 0.85  # 副歌每小節的音數最多是主歌的幾倍
+
+
+def chorus_fails(
+    chorus: Sequence[Event], verse: Sequence[Event], pre: Sequence[Event], grid: Grid
+) -> list[str]:
+    """副歌必須通過的門檻（審查意見：副歌要是全曲的高潮，而且要有記憶點）。"""
+    notes = _notes(chorus)
+    if not notes:
+        return ["沒有音"]
+    fails = []
+    mean, top = _mean_pitch(chorus), _peak(chorus)
+    if mean < _mean_pitch(verse) + 3 or (pre and mean < _mean_pitch(pre) + 2):
+        fails.append("音區沒有比主歌、導歌高")
+    if top < _peak(verse) + 3 or (pre and top < _peak(pre) + 2):
+        fails.append("最高音沒有比主歌、導歌高")
+    pitches = [e.pitch for e in notes]
+    if max(pitches) - min(pitches) < 7 or len(set(pitches)) < 5:
+        fails.append("音域太窄")
+    if not any(
+        e.pitch == top and e.dur >= grid.beat and e.onset % (2 * grid.beat) == 0 for e in notes
+    ):
+        fails.append("最高音沒有落在第 1、3 拍的長音")
+    if not any(
+        b.pitch - a.pitch >= 4 and b.dur >= grid.beat and b.pitch >= top - 2
+        for a, b in zip(notes, notes[1:], strict=False)
+    ):
+        fails.append("沒有跳上高點的長音")
+    if len(notes) / CHORUS.bars > CHORUS_DENSITY * len(_notes(verse)) / VERSE.bars:
+        fails.append("音比主歌密")
+    if sum(e.dur for e in notes if e.dur >= grid.beat) < 0.3 * CHORUS.bars * grid.bar:
+        fails.append("長音太少")
+    if sum(1 for e in notes if e.dur <= grid.step) > 0.3 * len(notes):
+        fails.append("16 分音符太多")
+    if rhythm_overlap(chorus, verse, grid) > 0.5:
+        fails.append("節奏型和主歌一樣")
+    return fails
+
+
+def section_fails(
+    events: Sequence[Event],
+    plan: SectionPlan,
+    grid: Grid,
+    verse: Sequence[Event] = (),
+    pre: Sequence[Event] = (),
+    chorus: Sequence[Event] = (),
+) -> list[str]:
+    """段落必須通過的門檻；回傳沒通過的項目（空的就是全部通過）。"""
+    if not _notes(events):
+        return ["沒有音"]
+    fails = []
+    if _inner_contrast(events, plan, grid) < 0.5:
+        fails.append("段內不同的樂句聽起來一樣")
+    counts: dict[tuple, int] = {}
+    for r in _rhythms(events, grid):
+        counts[r] = counts.get(r, 0) + 1
+    if max(counts.values()) > max(2, 3 * plan.bars // 8):
+        fails.append("同一個節奏型用太多次")
+    if plan.key == "pre" and verse:
+        if rhythm_overlap(events, verse, grid) > 0.5:
+            fails.append("節奏型和主歌一樣")
+        if phrase_overlap(events, verse, grid) >= 0.4:
+            fails.append("重複主歌的句子")
+    if plan.key == "bridge" and chorus:
+        if phrase_overlap(events, chorus, grid) >= 0.4 or novelty(events, [chorus], grid) < 0.5:
+            fails.append("重複副歌的句子")
+    if plan.key == "chorus" and verse:
+        fails += chorus_fails(events, verse, pre, grid)
+    return fails
 
 
 # ---------------------------------------------------------------- 和原曲比較
@@ -672,41 +802,67 @@ class CopyCheck:
 class _Draft:
     events: list[Event]
     score: float
+    fails: tuple[str, ...] = ()
+
+
+VOCAL_TOP = 79  # G5：含最後升調，旋律不超過這裡
+FINAL_LIFT = 2  # 最後的副歌升幾個半音
+DEFAULT_HEADROOM = 5  # 不知道原曲全曲音域時：副歌最高比種子高幾個半音
 
 
 @dataclass(frozen=True)
 class Voice:
-    """旋律的音域上下限（依種子決定，最後的副歌升調後也不能超過）。"""
+    """旋律的音域，由上往下規劃：最後的副歌碰到 top，副歌低 2 個半音，導歌、主歌再低。"""
 
     low: int
-    high: int
+    top: int
+
+    @property
+    def chorus_top(self) -> int:
+        return self.top - FINAL_LIFT
+
+    @property
+    def pre_top(self) -> int:
+        return self.chorus_top - 3
+
+    @property
+    def verse_top(self) -> int:
+        return self.chorus_top - 5
 
 
-GOOD_ENOUGH = 0.55  # 段落分數到這裡就不用再多生成
+def _percentile(values: Sequence[int], q: float) -> int:
+    ordered = sorted(values)
+    return ordered[int(q * (len(ordered) - 1))]
 
 
-def voice_for(seed_pitches: Sequence[int], settings: SongSettings) -> Voice:
-    """音域：最高到種子最高音加 3 個半音（最多 G5），全曲音域不超過 max(種子音域 + 3, 15)。
+def voice_for(
+    seed_pitches: Sequence[int], settings: SongSettings, headroom: int | None = None
+) -> Voice:
+    """依種子規劃音域。
 
-    用第 5 和第 95 百分位，避免轉譜的八度誤判把範圍撐大。
+    headroom 是原曲整首旋律的高音（第 98 百分位）比種子片段高幾個半音：種子常常是主歌，
+    只看種子會把副歌壓得太低。副歌最高音 = 種子高音 + headroom（3～9），全曲最高 G5。
+    用百分位，避免轉譜的八度誤判把範圍撐大。
     """
-    ordered = sorted(seed_pitches)
-    lo_seed = ordered[int(0.05 * (len(ordered) - 1))]
-    hi_seed = ordered[int(0.95 * (len(ordered) - 1))]
-    high = min(hi_seed + 3, VOCAL_TOP, settings.max_pitch)
-    span = max(hi_seed - lo_seed + 3, 15)
-    low = max(lo_seed - 1, high - span, settings.min_pitch)
-    return Voice(low, high)
+    hi_seed = _percentile(seed_pitches, 0.95)
+    lo_seed = _percentile(seed_pitches, 0.05)
+    room = DEFAULT_HEADROOM if headroom is None else max(3, min(9, headroom))
+    top = min(hi_seed + room + FINAL_LIFT, VOCAL_TOP, settings.max_pitch)
+    low = max(lo_seed - 2, top - 19, settings.min_pitch)
+    return Voice(low, top)
 
 
-VOCAL_TOP = 79  # G5：含最後升調，旋律不超過這裡
+GOOD_ENOUGH = 0.55  # 段落分數到這裡、而且門檻都過了，就不用再多生成
 
 
-def _band(tonality: Tonality, center: int, band: tuple[int, int], voice: Voice) -> frozenset[int]:
+def _band(
+    tonality: Tonality, center: int, band: tuple[int, int], voice: Voice, top: int
+) -> frozenset[int]:
+    """center + band 的音區，限制在 voice.low～top 之間。"""
     lo = max(voice.low, center + band[0])
-    hi = min(voice.high, center + band[1])
+    hi = min(top, center + band[1])
     if hi - lo < 7:  # 音區被上下限壓得太窄：往有空間的那一側放寬
-        lo, hi = max(voice.low, hi - 9), min(voice.high, lo + 9)
+        lo, hi = max(voice.low, hi - 9), min(top, lo + 9)
     pcs = tonality.scale_pcs()
     return frozenset(p for p in range(lo, hi + 1) if p % 12 in pcs)
 
@@ -720,12 +876,17 @@ def generate_section(
     tonality: Tonality,
     pitches: frozenset[int],
     rng: random.Random,
+    max_per_bar: int = MAX_NOTES_PER_BAR,
 ) -> list[Event]:
-    """用 sampler 接在 context 後面寫一段（回傳從 0 開始的音）。"""
+    """用 sampler 接在 context 後面寫一段（回傳從 0 開始的音）。
+
+    重複的樂句（同一個字母）照抄第一次的開頭；第三次出現只抄半小節，讓段落的結尾有變化。
+    """
     sampler.start(context)
     phrase_len = plan.phrase_bars * grid.bar
     out: list[Event] = []
     first_of: dict[str, tuple[int, list[Event]]] = {}
+    chorus = plan.key == "chorus"
     stable = tonality.degree_pcs((1, 3, 5))
     for i, letter in enumerate(plan.phrases):
         start = context_end + i * phrase_len
@@ -746,12 +907,16 @@ def generate_section(
             rest_steps=rest,
             zone_beats=rng.choice((1.0, 1.5, 2.0)),
             stable=stable,
-            max_sixteenth_run=2 if plan.key == "chorus" else MAX_SIXTEENTH_RUN,
+            max_sixteenth_run=2 if chorus else MAX_SIXTEENTH_RUN,
+            max_per_bar=max_per_bar,
+            leaps_per_bar=2 if chorus else 1,
         )
         copy: list[Event] = []
         if letter in first_of:
             src_start, src_notes = first_of[letter]
             copy = _shift(src_notes, start - src_start)
+            if plan.phrases[:i].count(letter) >= 2:
+                copy = [e for e in copy if e.onset < start + grid.bar // 2]
         notes = _sample_phrase(sampler, grid, ph, copy)
         if letter not in first_of:
             first_of[letter] = (start, notes)
@@ -771,29 +936,45 @@ def _best_section(
     accept: Callable[[list[Event]], float] | None = None,
     avoid: Sequence[Sequence[Event]] = (),
     copycheck: CopyCheck | None = None,
-) -> list[Event]:
-    """同一段先生成 settings.drafts 版，挑分數最高的；都不夠好就再多生成（最多 3 倍）。
+    gate: Callable[[list[Event]], list[str]] | None = None,
+    max_per_bar: int = MAX_NOTES_PER_BAR,
+) -> _Draft:
+    """同一段先生成 settings.drafts 版，挑分數最高的。
 
     accept 可以再乘上額外的分數（例如副歌的抬升）；avoid 是之前的段落：小節照抄的版本
-    會被重扣；copycheck 檢查和原曲像不像，太像的版本幾乎不會被選。
+    會被重扣；copycheck 檢查和原曲像不像，太像的版本幾乎不會被選；gate 回傳沒通過的
+    硬性門檻，每少過一項分數就打很大的折扣。最好的版本分數不夠或門檻沒全過，就再多
+    生成，最多到 4 倍。回傳的 _Draft.fails 是最後仍沒通過的門檻。
     """
     context, context_end = _context(history, grid, room_events=plan.bars * 14)
     best: _Draft | None = None
     tries = 0
-    while tries < settings.drafts or (best.score < GOOD_ENOUGH and tries < 3 * settings.drafts):
+    while tries < settings.drafts or (
+        (best.score < GOOD_ENOUGH or best.fails) and tries < 4 * settings.drafts
+    ):
         tries += 1
-        events = generate_section(sampler, plan, context, context_end, grid, tonality, pitches, rng)
+        events = generate_section(
+            sampler, plan, context, context_end, grid, tonality, pitches, rng, max_per_bar
+        )
         score = section_score(events, grid, plan)
         if avoid:
             score *= 0.1 + 0.9 * novelty(events, avoid, grid)
         if accept is not None:
             score *= accept(events)
+        fails = tuple(gate(events)) if gate is not None else ()
+        score *= 0.25 ** len(fails)
         if copycheck is not None and score > (best.score if best else 0.0):
             score *= copycheck.penalty(events, settings.copy_limit)
         if best is None or score > best.score:
-            best = _Draft(events, score)
-    log.info("%s：%d 版裡挑出分數 %.2f", plan.name, tries, best.score)
-    return best.events
+            best = _Draft(events, score, fails)
+    log.info(
+        "%s：%d 版裡挑出分數 %.2f%s",
+        plan.name,
+        tries,
+        best.score,
+        f"（沒過：{'、'.join(best.fails)}）" if best.fails else "",
+    )
+    return best
 
 
 def _rewrite(
@@ -852,11 +1033,12 @@ def generate_song(
     seed: int = 0,
     progress: Callable[[float, str], None] | None = None,
     references: Mapping[str, Sequence[Note]] | None = None,
+    headroom: int | None = None,
 ) -> GeneratedSong:
     """從量化好的種子生成一首歌的旋律。
 
     seeds 必須用同一個 grid、已經移到同一個調。references 是原曲的完整旋律（已量化到
-    同一個 grid 的秒數），用來淘汰和原曲太像的段落。
+    同一個 grid 的秒數），用來淘汰和原曲太像的段落。headroom 見 voice_for。
     """
     settings = settings or SongSettings()
     grid = seeds[0].grid
@@ -865,7 +1047,7 @@ def generate_song(
     seed_events = [s.events for s in seeds if s.events]
     seed_pitches = [e.pitch for s in seed_events for e in _notes(s)]
     center = round(statistics.median(seed_pitches))
-    voice = voice_for(seed_pitches, settings)
+    voice = voice_for(seed_pitches, settings, headroom)
     stable = tonality.degree_pcs((1, 3, 5))
 
     def seed_for(i: int) -> list[Event]:
@@ -878,41 +1060,48 @@ def generate_song(
     copycheck = CopyCheck(references, grid) if references else None
     common = dict(settings=settings, rng=rng, copycheck=copycheck)
     sections: dict[str, list[Event]] = {}
+    checks: dict[str, list[str]] = {}
+
+    def keep(plan: SectionPlan, draft: _Draft) -> list[Event]:
+        sections[plan.key] = draft.events
+        if draft.fails:
+            checks[plan.name] = list(draft.fails)
+        return draft.events
+
     report(0.0, "寫主歌")
-    verse_pitches = _band(tonality, center, VERSE.band, voice)
-    sections["verse"] = _best_section(
-        sampler, VERSE, [seed_for(0)], grid, tonality, verse_pitches, **common
-    )
-    verse = sections["verse"]
+    # 音域由上往下規劃：主歌最高、導歌最高都壓在副歌最高音底下，把高音留給副歌
+    verse_pitches = _band(tonality, center, VERSE.band, voice, voice.verse_top)
+    verse = keep(
+        VERSE,
+        _best_section(
+            sampler, VERSE, [seed_for(0)], grid, tonality, verse_pitches,
+            gate=lambda ev: section_fails(ev, VERSE, grid), **common,
+        ),
+    )  # fmt: skip
     report(0.25, "寫導歌")
-    # 導歌不能比副歌更高：音區上限和主歌差不多，把高音留給副歌
-    pre_pitches = _band(tonality, round(_mean_pitch(verse)) + 1, PRE.band, voice)
-    sections["pre"] = _best_section(
-        sampler,
+    pre_pitches = _band(tonality, round(_mean_pitch(verse)) + 1, PRE.band, voice, voice.pre_top)
+    pre = keep(
         PRE,
-        [seed_for(0), verse],
-        grid,
-        tonality,
-        pre_pitches,
-        avoid=[verse],
-        **common,
-    )
-    pre = sections["pre"]
+        _best_section(
+            sampler, PRE, [seed_for(0), verse], grid, tonality, pre_pitches,
+            avoid=[verse], gate=lambda ev: section_fails(ev, PRE, grid, verse=verse), **common,
+        ),
+    )  # fmt: skip
     report(0.45, "寫副歌")
-    # 副歌的音區以主歌實際的高度為準往上抬（最低音不低於主歌平均音高 + 2）
-    chorus_pitches = _band(tonality, round(_mean_pitch(verse)) + 3, CHORUS.band, voice)
-    sections["chorus"] = _best_section(
-        sampler,
-        CHORUS,
-        [seed_for(1), verse, pre],
-        grid,
-        tonality,
-        chorus_pitches,
-        accept=lambda ev: chorus_lift(ev, verse, grid, pre),
-        avoid=[verse, pre],
-        **common,
+    # 副歌的音區以主歌實際的高度為準往上抬（最低音不低於主歌平均音高 + 2），而且比主歌疏
+    chorus_pitches = _band(
+        tonality, round(_mean_pitch(verse)) + 3, CHORUS.band, voice, voice.chorus_top
     )
-    chorus = sections["chorus"]
+    verse_density = len(_notes(verse)) / VERSE.bars
+    chorus = keep(
+        CHORUS,
+        _best_section(
+            sampler, CHORUS, [seed_for(1), verse, pre], grid, tonality, chorus_pitches,
+            accept=lambda ev: chorus_lift(ev, verse, grid, pre), avoid=[verse, pre],
+            gate=lambda ev: section_fails(ev, CHORUS, grid, verse=verse, pre=pre),
+            max_per_bar=max(3, round(CHORUS_DENSITY * verse_density) + 1), **common,
+        ),
+    )  # fmt: skip
     report(0.7, "寫橋段")
 
     def bridge_contrast(ev: list[Event]) -> float:
@@ -921,22 +1110,20 @@ def generate_song(
         density_gap = abs(len(_notes(ev)) - len(_notes(chorus))) / max(1, len(_notes(chorus)))
         return max(_ramp(pitch_gap, 0.5, 2.5), _ramp(density_gap, 0.05, 0.25))
 
-    sections["bridge"] = _best_section(
-        sampler,
+    keep(
         BRIDGE,
-        [seed_for(2), chorus],
-        grid,
-        tonality,
-        _band(tonality, center, BRIDGE.band, voice),
-        accept=bridge_contrast,
-        avoid=[verse, pre, chorus],
-        **common,
-    )
+        _best_section(
+            sampler, BRIDGE, [seed_for(2), chorus], grid, tonality,
+            _band(tonality, center, BRIDGE.band, voice, voice.pre_top),
+            accept=bridge_contrast, avoid=[verse, pre, chorus],
+            gate=lambda ev: section_fails(ev, BRIDGE, grid, chorus=chorus), **common,
+        ),
+    )  # fmt: skip
 
     report(0.9, "排成整首歌")
     form = song_form(grid.bar * 0.01, settings.target_sec)
     # 最後的副歌升調：升了之後也不能超過音域上限
-    lift = next((k for k in (2, 1) if _peak(chorus) + k <= voice.high), 0)
+    lift = next((k for k in (FINAL_LIFT, 1) if _peak(chorus) + k <= voice.top), 0)
     form = [
         replace(s, transpose=lift) if s.variant == "final" or s.section in ("tag", "outro") else s
         for s in form
@@ -970,15 +1157,15 @@ def generate_song(
         key_now = tonality.shifted(slot.transpose)
         if slot.variant == "final":
             # 最後的副歌先停在三級或五級，把「解決」留給尾句
-            body = _land_on(body, key_now.degree_pcs((3, 5)), length - grid.beat, voice.high)
+            body = _land_on(body, key_now.degree_pcs((3, 5)), length - grid.beat, voice.top)
         if slot.section == "tag":
             outro = FRAME_BARS["outro"] * grid.bar
-            body = _land_on(body, key_now.degree_pcs((1,)), length + outro - grid.beat, voice.high)
+            body = _land_on(body, key_now.degree_pcs((1,)), length + outro - grid.beat, voice.top)
         events.extend(_shift(body, cursor))
         slots.append((slot, cursor, cursor + length))
         cursor += length
     report(1.0, "完成")
-    return GeneratedSong(events, grid, tonality, slots, sections)
+    return GeneratedSong(events, grid, tonality, slots, sections, checks)
 
 
 def _best_rewrite(

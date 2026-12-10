@@ -11,6 +11,7 @@ from melody_gen.rhythm import Grid, choose_tempo_octave, downbeat_phase, grid_fo
 from melody_gen.sampler import PAD_TICKS, AmtSampler, Event, NoteRule, pad_events
 from melody_gen.song import (
     CHORUS,
+    PRE,
     VERSE,
     CopyCheck,
     SongSettings,
@@ -19,8 +20,10 @@ from melody_gen.song import (
     _Phrase,
     _pitch_filter,
     _sample_phrase,
+    chorus_fails,
     chorus_lift,
     generate_song,
+    section_fails,
     section_score,
     song_form,
     voice_for,
@@ -285,7 +288,7 @@ def test_generate_song_assembles_full_form():
     assert (final_last.pitch - final[0].transpose) % 12 in {4, 7}
     # 升調後也不超過音域上限
     voice = voice_for([60 + i % 7 for i in range(32)], SongSettings())
-    assert max(n.pitch for n in notes) <= voice.high
+    assert max(n.pitch for n in notes) <= voice.top
     # 副歌照抄開頭：a 和 a′ 的第一小節一樣
     chorus = song.sections["chorus"]
     phrase = CHORUS.phrase_bars * GRID.bar
@@ -339,14 +342,70 @@ def test_chords_follow_melody_and_forced_cadence(tmp_path):
     assert len(notes) > len(melody)  # 有和弦和貝斯
 
 
-def test_voice_range_follows_seed():
+def test_voice_range_is_planned_top_down():
     seed = [57, 60, 62, 64, 67] * 4 + [69] * 4
     voice = voice_for(seed, SongSettings())
-    assert voice.high == 72  # 種子最高音 + 3
-    assert voice_for([*seed, 84], SongSettings()).high == 72  # 單一個轉譜錯的高音不算
-    assert voice.high - voice.low <= 15
-    high_seed = voice_for([70, 74, 79, 82, 84], SongSettings())
-    assert high_seed.high == 79  # 最多 G5
+    assert voice.chorus_top == 69 + 5  # 不知道原曲音域：副歌最高比種子高音高 5 個半音
+    assert voice.top == voice.chorus_top + 2  # 最後的副歌升 2 個半音
+    assert voice.verse_top < voice.pre_top < voice.chorus_top
+    assert voice_for([*seed, 84], SongSettings()).top == voice.top  # 單一個轉譜錯的高音不算
+    assert voice_for(seed, SongSettings(), headroom=1).chorus_top == 69 + 3  # 至少 3
+    assert voice_for(seed, SongSettings(), headroom=8).chorus_top == 69 + 8
+    assert voice_for([70, 74, 79, 82, 84] * 4, SongSettings()).top == 79  # 最多 G5
+
+
+def test_headroom_compares_whole_song_with_seed():
+    from melody_gen.fullsong import headroom
+    from melody_gen.rhythm import QuantizedSeed
+
+    seed = QuantizedSeed([Event(i * 50, 50, 60 + i % 5) for i in range(20)], GRID, 4)
+    ref = [Note(i * 0.5, i * 0.5 + 0.5, p) for i, p in enumerate([60, 62, 64, 67, 71] * 20)]
+    assert headroom([seed], {"a": ref}) == 71 - 64
+
+
+def _chorus_like(grid, pitches_per_bar, dur_steps):
+    out = []
+    for bar, pitches in enumerate(pitches_per_bar):
+        t = bar * grid.bar
+        for p in pitches:
+            out.append(Event(t, dur_steps * grid.step, p))
+            t += dur_steps * grid.step
+    return out
+
+
+def test_chorus_gate_rejects_narrow_dense_chorus():
+    verse = _chorus_like(GRID, [[60, 62, 64, 62]] * 8, 4)
+    narrow = _chorus_like(GRID, [[64, 65, 67, 65, 64, 65, 67, 65]] * 8, 2)
+    fails = chorus_fails(narrow, verse, (), GRID)
+    assert "音域太窄" in fails and "音比主歌密" in fails and "沒有跳上高點的長音" in fails
+    good_bars = [[67, 72], [71, 69, 67], [64, 69], [72, 71]] * 2
+    good = []
+    for bar, pitches in enumerate(good_bars):
+        t = bar * GRID.bar
+        durs = [GRID.bar // len(pitches)] * len(pitches)
+        for p, d in zip(pitches, durs, strict=True):
+            good.append(Event(t, d, p))
+            t += d
+    assert chorus_fails(good, verse, (), GRID) == []
+
+
+def test_pre_chorus_gate_rejects_verse_rhythm():
+    verse = _chorus_like(GRID, [[60, 62, 64, 62]] * 8, 4)
+    pre = _chorus_like(GRID, [[62, 64, 65, 64]] * 4, 4)
+    assert "節奏型和主歌一樣" in section_fails(pre, PRE, GRID, verse=verse)
+
+
+def test_third_repeat_of_chorus_phrase_copies_only_half_a_bar():
+    song = _fake_song(seed=3)
+    chorus = [e for e in song.sections["chorus"] if e.pitch is not None]
+    phrase = CHORUS.phrase_bars * GRID.bar
+    a1 = [(e.onset, e.pitch) for e in chorus if e.onset < GRID.bar // 2]
+    a3 = [
+        (e.onset - 3 * phrase, e.pitch)
+        for e in chorus
+        if 3 * phrase <= e.onset < 3 * phrase + GRID.bar // 2
+    ]
+    assert a1 and a3[: len(a1)] == a1  # 前半小節照抄（hook 還在），之後由模型重寫
 
 
 def test_copy_check_catches_shifted_phrase():

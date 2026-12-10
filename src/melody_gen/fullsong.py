@@ -181,6 +181,22 @@ def prepare_seeds(
     return seeds, grid, references
 
 
+def headroom(seeds: Sequence[QuantizedSeed], references: dict[str, list[Note]]) -> int | None:
+    """原曲整首旋律的高音比種子片段高幾個半音（各首的中位數，在各自原調裡比）。
+
+    種子常常是主歌：只看種子會把副歌壓得太低。用第 98／95 百分位，避開轉譜的八度誤判。
+    """
+    gaps = []
+    for seed, ref in zip(seeds, references.values(), strict=False):
+        seed_pitches = sorted(e.pitch for e in seed.events if e.pitch is not None)
+        ref_pitches = sorted(n.pitch for n in ref)
+        if seed_pitches and ref_pitches:
+            ref_hi = ref_pitches[int(0.98 * (len(ref_pitches) - 1))]
+            seed_hi = seed_pitches[int(0.95 * (len(seed_pitches) - 1))]
+            gaps.append(ref_hi - seed_hi)
+    return round(median(gaps)) if gaps else None
+
+
 def align_keys(seeds: Sequence[QuantizedSeed], grid: Grid) -> tuple[list[QuantizedSeed], Tonality]:
     """第二首以後移到第一首的調，音域也靠近第一首。"""
     base = tonality_of(seeds[0].events, grid)
@@ -246,12 +262,14 @@ def compose(
 
     settings = settings or SongSettings()
     seeds, grid, references = prepare_seeds(inputs)
+    room = headroom(seeds, references)
     seeds, tonality = align_keys(seeds, grid)
     if model is None:
         model = load_model()
     song = generate_song(
-        model, seeds, tonality, settings, seed=seed, progress=progress, references=references
-    )
+        model, seeds, tonality, settings, seed=seed, progress=progress, references=references,
+        headroom=room,
+    )  # fmt: skip
     notes = to_notes(song.events)
     midi_path = arrangement = None
     if out_dir is not None:
@@ -271,7 +289,7 @@ def describe(song: GeneratedSong) -> str:
     t = song.tonality
     key = f"{_PC_NAMES[t.tonic]} {'大調' if t.mode == 'major' else '小調'}"
     minutes, secs = divmod(round(song.seconds), 60)
-    labels = "→".join(slot.label.split("（")[0] for slot, _, _ in song.form)
+    labels = "→".join(slot.label for slot, _, _ in song.form)
     return (
         f"長度 {minutes}:{secs:02d}　速度 {song.grid.bpm:.0f} BPM（4/4）　{key}\n\n曲式：{labels}"
     )
