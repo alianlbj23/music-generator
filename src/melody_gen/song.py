@@ -382,6 +382,9 @@ class _Phrase:
     max_sixteenth_run: int = MAX_SIXTEENTH_RUN
     max_per_bar: int = MAX_NOTES_PER_BAR
     leaps_per_bar: int = 1
+    min_dur_steps: int = 1  # 最短的音（16 分音符為單位）；副歌是 8 分音符
+    # 樂句的高點（一個指定的音）：前一個音在它下方 4～7 個半音，跳上去
+    peak: Event | None = None
 
 
 def _sample_phrase(
@@ -404,7 +407,10 @@ def _sample_phrase(
             break
         sampler.force(e)
         notes.append(e)
-    durations = [s * grid.step for s in _DURATION_STEPS]
+    durations = [s * grid.step for s in _DURATION_STEPS if s >= ph.min_dur_steps]
+    peak = ph.peak if ph.peak and ph.peak.onset + ph.peak.dur <= latest else None
+    if peak and notes and notes[-1].onset >= peak.onset - 2 * grid.step:
+        peak = None  # 照抄的開頭已經包含高點
     while True:
         if notes:
             earliest = max(ph.start, sampler.last_note_end)
@@ -412,26 +418,43 @@ def _sample_phrase(
         else:
             earliest = ph.start
             gap = beat  # 句首最晚在第 2 拍進來
+        until = latest
+        if peak:
+            until = peak.onset - 2 * grid.step  # 高點前一個 8 分音符內不再起新的音
+            if max(earliest, sampler.last_note_end) > until:
+                e = peak
+                sampler.force(e)
+                notes.append(e)
+                peak = None
+                continue
         rule = NoteRule(
             earliest=earliest,
-            latest=min(latest, earliest + gap),
+            latest=min(until, earliest + gap),
             grid=grid.step,
             pitches=ph.pitches,
             durations=durations,
         )
         in_phrase = bool(notes)
+        target = peak
 
         def onset_rule(times: list[int], in_phrase=in_phrase) -> list[int]:
             return _onset_filter(times, sampler.events, grid, in_phrase, zone, ph.max_per_bar)
 
-        def dur_rule(onset: int) -> list[int]:
+        def dur_rule(onset: int, target=target) -> list[int]:
             if onset >= zone:
                 return [stop - onset]
-            fits = [d for d in durations if onset + d <= latest]
+            end = target.onset if target else latest
+            fits = [d for d in durations if onset + d <= end]
+            if target and onset >= target.onset - beat:  # 跳上高點前的音至少 8 分音符
+                fits = [d for d in fits if d >= 2 * grid.step] or fits
             return _dur_filter(fits, sampler.events, grid, ph.max_sixteenth_run)
 
-        def pitch_rule(onset: int, dur: int) -> frozenset[int]:
+        def pitch_rule(onset: int, dur: int, target=target) -> frozenset[int]:
             cadence = ph.cadence if onset >= zone else None
+            if target and onset >= target.onset - beat:
+                # 高點前的一個音：在高點下方 4～7 個半音，準備跳上去
+                below = {p for p in ph.pitches if 4 <= target.pitch - p <= MAX_LEAP}
+                return frozenset(below) or ph.pitches
             return _pitch_filter(
                 sampler.events,
                 ph.pitches,
@@ -447,6 +470,12 @@ def _sample_phrase(
             rule, pitch_rule=pitch_rule, dur_rule=dur_rule, onset_rule=onset_rule
         )
         if e is None:
+            if peak:  # 高點前已經放不下音：直接放高點
+                e = peak
+                sampler.force(e)
+                notes.append(e)
+                peak = None
+                continue
             break
         notes.append(e)
         if e.onset >= zone:
@@ -877,10 +906,13 @@ def generate_section(
     pitches: frozenset[int],
     rng: random.Random,
     max_per_bar: int = MAX_NOTES_PER_BAR,
+    peaks: Mapping[str, int] | None = None,
 ) -> list[Event]:
     """用 sampler 接在 context 後面寫一段（回傳從 0 開始的音）。
 
     重複的樂句（同一個字母）照抄第一次的開頭；第三次出現只抄半小節，讓段落的結尾有變化。
+    peaks：樂句字母 → 高點音高。這個字母第一次出現時，在第 3 拍或第 2 小節第 1 拍
+    從下方 4～7 個半音跳上這個音、撐 1～2 拍（副歌的記憶點）。
     """
     sampler.start(context)
     phrase_len = plan.phrase_bars * grid.bar
@@ -910,7 +942,12 @@ def generate_section(
             max_sixteenth_run=2 if chorus else MAX_SIXTEENTH_RUN,
             max_per_bar=max_per_bar,
             leaps_per_bar=2 if chorus else 1,
+            min_dur_steps=2 if chorus else 1,
         )
+        if peaks and letter in peaks and letter not in first_of:
+            at_beats, held = rng.choice(((2, 2), (4, 1), (2, 1)))
+            peak = Event(start + at_beats * grid.beat, held * grid.beat, peaks[letter])
+            ph = replace(ph, peak=peak)
         copy: list[Event] = []
         if letter in first_of:
             src_start, src_notes = first_of[letter]
@@ -938,6 +975,7 @@ def _best_section(
     copycheck: CopyCheck | None = None,
     gate: Callable[[list[Event]], list[str]] | None = None,
     max_per_bar: int = MAX_NOTES_PER_BAR,
+    peaks: Mapping[str, int] | None = None,
 ) -> _Draft:
     """同一段先生成 settings.drafts 版，挑分數最高的。
 
@@ -954,7 +992,7 @@ def _best_section(
     ):
         tries += 1
         events = generate_section(
-            sampler, plan, context, context_end, grid, tonality, pitches, rng, max_per_bar
+            sampler, plan, context, context_end, grid, tonality, pitches, rng, max_per_bar, peaks
         )
         score = section_score(events, grid, plan)
         if avoid:
@@ -1088,10 +1126,19 @@ def generate_song(
         ),
     )  # fmt: skip
     report(0.45, "寫副歌")
-    # 副歌的音區以主歌實際的高度為準往上抬（最低音不低於主歌平均音高 + 2），而且比主歌疏
-    chorus_pitches = _band(
-        tonality, round(_mean_pitch(verse)) + 3, CHORUS.band, voice, voice.chorus_top
+    # 副歌：b 句跳上副歌最高的高點，a 句的高點低一點（留給 b 句超越）。高點用 1、2、3、5、6 級
+    # （4、7 級撐長音不穩）。音區從高點往下至少 9 個半音，讓前面有跳上去的空間；
+    # 「整體比主歌高」交給門檻檢查（平均音高至少高 3 個半音）。
+    scale = tonality.scale_pcs()
+    hooks = tonality.degree_pcs((1, 2, 3, 5, 6))
+    peak_b = max(
+        (p for p in range(voice.low, voice.chorus_top + 1) if p % 12 in hooks and p % 12 in scale),
+        default=voice.chorus_top,
     )
+    chorus_low = max(voice.low, min(round(_mean_pitch(verse)) + 2, peak_b - 9))
+    chorus_pitches = frozenset(p for p in range(chorus_low, peak_b + 1) if p % 12 in scale)
+    lower = [p for p in chorus_pitches if p % 12 in stable | hooks and p <= peak_b - 2]
+    peaks = {"b": peak_b, "a": max(lower)} if lower else {"b": peak_b}
     verse_density = len(_notes(verse)) / VERSE.bars
     chorus = keep(
         CHORUS,
@@ -1099,7 +1146,8 @@ def generate_song(
             sampler, CHORUS, [seed_for(1), verse, pre], grid, tonality, chorus_pitches,
             accept=lambda ev: chorus_lift(ev, verse, grid, pre), avoid=[verse, pre],
             gate=lambda ev: section_fails(ev, CHORUS, grid, verse=verse, pre=pre),
-            max_per_bar=max(3, round(CHORUS_DENSITY * verse_density) + 1), **common,
+            max_per_bar=max(3, round(CHORUS_DENSITY * verse_density) + 1), peaks=peaks,
+            **common,
         ),
     )  # fmt: skip
     report(0.7, "寫橋段")

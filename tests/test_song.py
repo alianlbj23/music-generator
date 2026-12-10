@@ -425,3 +425,12 @@ def test_copy_check_catches_shifted_phrase():
     # 同樣的音高、節奏完全不同 → 不算
     other = [Event(i * 5 * step, step, p) for i, p in enumerate(ref_pitches[:5])]
     assert check.phrase_copies(other) == 0
+
+
+@pytest.mark.parametrize("seed", [1, 2, 4])
+def test_chorus_leaps_up_to_a_held_peak_on_a_strong_beat(seed):
+    song = _fake_song(seed=seed)
+    fails = chorus_fails(song.sections["chorus"], song.sections["verse"], (), GRID)
+    assert "沒有跳上高點的長音" not in fails
+    assert "最高音沒有落在第 1、3 拍的長音" not in fails
+    assert "16 分音符太多" not in fails
