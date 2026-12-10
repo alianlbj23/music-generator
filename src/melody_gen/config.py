@@ -42,7 +42,7 @@ class GenerationConfig:
     min_pitch: int = 48
     max_pitch: int = 84
     mode: str = "song"  # 預設的長度：song = 整首歌、clip = 片段
-    song_drafts: int = 4  # 整首歌模式：每個段落生成幾版、挑一版
+    song_drafts: int = 6  # 整首歌模式：每個段落生成幾版、挑一版
     song_target_sec: float = 200.0  # 整首歌模式：目標長度（實際長度依速度和曲式而定）
 
 

@@ -167,12 +167,14 @@ class AmtSampler:
         rule: NoteRule,
         pitch_rule: Callable[[int, int], frozenset[int] | None] | None = None,
         dur_rule: Callable[[int], Sequence[int]] | None = None,
+        onset_rule: Callable[[list[int]], list[int]] | None = None,
     ) -> Event | None:
         """依 rule 取樣下一個音（中間需要的 REST 會自動處理）。
 
         pitch_rule(onset, dur) 可以依起音位置再縮小允許的音高（例如句尾只能落在穩定音）；
         回傳 None 表示不額外限制。dur_rule(onset) 可以依起音位置決定允許的時值，
-        回傳空的時候改用 rule.durations。範圍內已經放不下任何音時回傳 None。
+        回傳空的時候改用 rule.durations。onset_rule(候選起音) 可以再刪掉一些起音位置
+        （刪光時視同沒有限制）。範圍內已經放不下任何音時回傳 None。
         """
         v = self._vocab
         while True:
@@ -183,6 +185,8 @@ class AmtSampler:
             lo = -(-earliest // rule.grid) * rule.grid
             hi = min(rule.latest, pad_slot)
             times = list(range(lo, hi + 1, rule.grid))
+            if onset_rule is not None and times:
+                times = onset_rule(times) or times
             rest_ok = pad_slot <= rule.latest and pad_slot not in times
             if not times and not rest_ok:
                 return None

@@ -546,7 +546,8 @@ def _run_song_generation(songs, top_p, n_candidates, rand_seed, progress, *seed_
             wav = str(render_arrangement(res.arrangement_path, work / f"candidate_{i + 1}.wav"))
         except AudioToolMissing as exc:
             log.warning("沒有試聽檔：%s", exc)
-        sims = compare(res.notes, references, cfg.similarity)
+        # 原曲量化到和生成結果同一個速度再比，時間軸才對得上（速度可能差幾 %）
+        sims = compare(res.notes, res.references or references, cfg.similarity)
         top = max(sims, key=lambda x: x.score, default=None)
         highlight = None
         if top and top.generated_start_sec is not None:

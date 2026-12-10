@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import median
 
@@ -55,6 +55,8 @@ class FullSongResult:
     midi_path: Path | None
     arrangement_path: Path | None
     summary: str
+    # 原曲的完整旋律，量化到和生成結果同一個速度（算相似度要用這個，時間軸才對得上）
+    references: dict[str, list[Note]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------- 拍點
@@ -150,8 +152,13 @@ def _transpose(events: Sequence[Event], semitones: int) -> list[Event]:
 # ---------------------------------------------------------------- 主流程
 
 
-def prepare_seeds(inputs: Sequence[SongInput]) -> tuple[list[QuantizedSeed], Grid]:
-    """量化每首歌的種子；速度用第一首歌在種子範圍附近的拍點決定。"""
+def prepare_seeds(
+    inputs: Sequence[SongInput],
+) -> tuple[list[QuantizedSeed], Grid, dict[str, list[Note]]]:
+    """量化每首歌的種子；速度用第一首歌在種子範圍附近的拍點決定。
+
+    同時回傳每首原曲完整旋律量化到同一個格線後的版本（相似度比對用）。
+    """
     if not inputs:
         raise InvalidInputError("至少需要一首歌")
     inputs = [replace(s, beats=choose_tempo_octave(s.beats, s.notes)) for s in inputs]
@@ -170,7 +177,8 @@ def prepare_seeds(inputs: Sequence[SongInput]) -> tuple[list[QuantizedSeed], Gri
                 f"整首歌模式需要至少 {MIN_SEED_NOTES} 個音，請選一段旋律比較完整的範圍。"
             )
         seeds.append(quantize(seg, s.beats, grid))
-    return seeds, grid
+    references = {s.name: to_notes(quantize(list(s.notes), s.beats, grid).events) for s in inputs}
+    return seeds, grid, references
 
 
 def align_keys(seeds: Sequence[QuantizedSeed], grid: Grid) -> tuple[list[QuantizedSeed], Tonality]:
@@ -188,14 +196,41 @@ def align_keys(seeds: Sequence[QuantizedSeed], grid: Grid) -> tuple[list[Quantiz
     return out, base
 
 
-def section_cadence_chords(song: GeneratedSong) -> dict[int, str]:
-    """伴奏：段落最後一小節的和弦（主歌、副歌收在主和弦；導歌、橋段收在屬和弦）。"""
-    tonic = "I" if song.tonality.mode == "major" else "i"
-    forced = {}
-    for slot, _start, end in song.form:
-        last_bar = end // song.grid.bar - 1
-        forced[last_bar] = "V" if slot.section in ("pre", "bridge") else tonic
-    return forced
+def arrangement_chords(song: GeneratedSong) -> tuple[list, list[int]]:
+    """整首歌每小節的和弦與主音。
+
+    有旋律的段落依旋律選和弦，段落最後一小節強制收尾（主歌、副歌、尾句收在主和弦；
+    導歌、橋段收在屬和弦）。前奏用副歌開頭的和弦、間奏用副歌結尾的和弦、尾奏停在主和弦。
+    """
+    grid, t = song.grid, song.tonality
+    tonic_chord = "I" if t.mode == "major" else "i"
+    bars = song.form[-1][2] // grid.bar
+    tonics = [t.tonic] * bars
+    forced: dict[int, str] = {}
+    for slot, start, end in song.form:
+        first, last = start // grid.bar, end // grid.bar - 1
+        for b in range(first, last + 1):
+            tonics[b] = (t.tonic + slot.transpose) % 12
+        if slot.section in ("pre", "bridge"):
+            forced[last] = "V"
+        elif slot.section in ("verse", "chorus", "tag"):
+            forced[last] = tonic_chord
+        elif slot.section == "outro":
+            for b in range(first, last + 1):
+                forced[b] = tonic_chord
+    chords = choose_chords(song.events, grid, bars, tonics, t.mode, forced)
+    chorus = next(((s, e) for slot, s, e in song.form if slot.section == "chorus"), None)
+    if chorus:
+        c_first, c_last = chorus[0] // grid.bar, chorus[1] // grid.bar
+        for slot, start, end in song.form:
+            first, n = start // grid.bar, (end - start) // grid.bar
+            if slot.section == "intro":
+                for i in range(n):
+                    chords[first + i] = chords[c_first + i]
+            elif slot.section == "inter":
+                for i in range(n):
+                    chords[first + i] = chords[c_last - n + i]
+    return chords, tonics
 
 
 def compose(
@@ -210,23 +245,22 @@ def compose(
     from melody_gen.generate import load_model
 
     settings = settings or SongSettings()
-    seeds, grid = prepare_seeds(inputs)
+    seeds, grid, references = prepare_seeds(inputs)
     seeds, tonality = align_keys(seeds, grid)
     if model is None:
         model = load_model()
-    song = generate_song(model, seeds, tonality, settings, seed=seed, progress=progress)
+    song = generate_song(
+        model, seeds, tonality, settings, seed=seed, progress=progress, references=references
+    )
     notes = to_notes(song.events)
     midi_path = arrangement = None
     if out_dir is not None:
         midi_path = write_notes(notes, out_dir / f"{name}.mid", bpm=grid.bpm)
-        bars = song.form[-1][2] // grid.bar
-        chords = choose_chords(
-            song.events, grid, bars, tonality.tonic, tonality.mode, section_cadence_chords(song)
-        )
+        chords, tonics = arrangement_chords(song)
         arrangement = write_arrangement(
-            song.events, chords, grid, tonality.tonic, out_dir / f"{name}_band.mid"
+            song.events, chords, grid, tonics, out_dir / f"{name}_band.mid"
         )
-    return FullSongResult(song, notes, midi_path, arrangement, describe(song))
+    return FullSongResult(song, notes, midi_path, arrangement, describe(song), references)
 
 
 _PC_NAMES = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"]

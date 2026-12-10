@@ -74,11 +74,16 @@ def choose_chords(
     events: Sequence[Event],
     grid: Grid,
     bars: int,
-    tonic: int,
+    tonic: int | Sequence[int],
     mode: str,
     forced: dict[int, str] | None = None,
 ) -> list[Chord]:
-    """每小節選一個和弦。forced：{小節: 和弦名稱}，例如段落最後一小節收在 I。"""
+    """每小節選一個和弦（相對當時的主音）。
+
+    tonic 可以是每小節的主音（升調的段落不同）；forced：{小節: 和弦名稱}，例如段落最後
+    一小節收在 I。
+    """
+    tonics = [tonic] * bars if isinstance(tonic, int) else list(tonic)
     chords = MAJOR_CHORDS if mode == "major" else MINOR_CHORDS
     forced = forced or {}
     profile = _bar_profile(events, grid, bars)
@@ -88,7 +93,7 @@ def choose_chords(
             return 0.0 if chord.name == forced[bar] else -100.0
         score = 0.0
         for pitch, w in profile[bar]:
-            rel = (pitch - tonic) % 12
+            rel = (pitch - tonics[bar]) % 12
             score += w if rel in chord.pcs else -0.6 * w
         return score
 
@@ -119,11 +124,15 @@ def write_arrangement(
     melody: Sequence[Event],
     chords: Sequence[Chord],
     grid: Grid,
-    tonic: int,
+    tonic: int | Sequence[int],
     path: str | Path,
     melody_program: int = 0,
 ) -> Path:
-    """寫出旋律＋和弦＋貝斯的 MIDI（三軌，速度設成 grid 的速度，小節線對齊）。"""
+    """寫出旋律＋和弦＋貝斯的 MIDI（三軌，速度設成 grid 的速度，小節線對齊）。
+
+    chords 和 tonic（每小節的主音）都是相對當時的調；沒有旋律的小節（前奏、間奏）照樣有伴奏。
+    """
+    tonics = [tonic] * len(chords) if isinstance(tonic, int) else list(tonic)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tpb = 480
@@ -134,7 +143,7 @@ def write_arrangement(
     # 和弦放在旋律下面、不要太低：最高音在旋律最低音附近
     chord_top = max(55, min(67, low))
 
-    def voicing(chord: Chord) -> list[int]:
+    def voicing(chord: Chord, tonic: int) -> list[int]:
         out = []
         for rel in chord.pcs:
             p = chord_top - ((chord_top - (tonic + rel)) % 12)
@@ -146,7 +155,8 @@ def write_arrangement(
         tracks[0].append((e.onset, e.onset + e.dur, e.pitch, 100))
     for bar, chord in enumerate(chords):
         start, end = bar * grid.bar, (bar + 1) * grid.bar
-        for p in voicing(chord):
+        tonic = tonics[bar]
+        for p in voicing(chord, tonic):
             tracks[1].append((start, end - grid.step, p, 52))
         root = 36 + (tonic + chord.root) % 12
         half = grid.bar // 2
