@@ -12,6 +12,7 @@ from melody_gen.sampler import PAD_TICKS, AmtSampler, Event, NoteRule, pad_event
 from melody_gen.song import (
     CHORUS,
     VERSE,
+    CopyCheck,
     SongSettings,
     Tonality,
     _onset_filter,
@@ -22,6 +23,7 @@ from melody_gen.song import (
     generate_song,
     section_score,
     song_form,
+    voice_for,
 )
 
 torch = pytest.importorskip("torch")
@@ -278,6 +280,12 @@ def test_generate_song_assembles_full_form():
     end_tonic = (0 + final[0].transpose) % 12
     assert notes[-1].pitch % 12 == end_tonic
     assert notes[-1].dur >= 4 * GRID.beat
+    # 最後的副歌停在三級或五級，由尾句解決
+    final_last = [n for n in notes if final[1] <= n.onset < final[2]][-1]
+    assert (final_last.pitch - final[0].transpose) % 12 in {4, 7}
+    # 升調後也不超過音域上限
+    voice = voice_for([60 + i % 7 for i in range(32)], SongSettings())
+    assert max(n.pitch for n in notes) <= voice.high
     # 副歌照抄開頭：a 和 a′ 的第一小節一樣
     chorus = song.sections["chorus"]
     phrase = CHORUS.phrase_bars * GRID.bar
@@ -286,16 +294,21 @@ def test_generate_song_assembles_full_form():
     assert head_a and head_a == head_a2
 
 
-def test_second_verse_keeps_front_half_and_rhythm():
+def test_second_verse_keeps_motif_rhythm_and_cadences():
     song = _fake_song(seed=9)
-    verse = song.sections["verse"]
+    verse = [n for n in song.sections["verse"] if n.pitch is not None]
     v2 = next((s, e) for slot, s, e in song.form if slot.variant == "v2")
     notes = [n for n in song.events if n.pitch is not None and v2[0] <= n.onset < v2[1]]
     rel = [(n.onset - v2[0], n.dur) for n in notes]
-    assert rel == [(n.onset, n.dur) for n in verse if n.pitch is not None]  # 節奏一樣
-    half = VERSE.bars * GRID.bar // 2
-    front = [(n.onset - v2[0], n.pitch) for n in notes if n.onset - v2[0] < half]
-    assert front == [(n.onset, n.pitch) for n in verse if n.onset < half]
+    assert rel == [(n.onset, n.dur) for n in verse]  # 節奏一樣
+    front = [(n.onset - v2[0], n.pitch) for n in notes if n.onset - v2[0] < GRID.bar]
+    assert front == [(n.onset, n.pitch) for n in verse if n.onset < GRID.bar]  # 第一小節是動機
+    phrase = VERSE.phrase_bars * GRID.bar
+    for i in range(len(VERSE.phrases)):  # 每句的句尾音照舊
+        src = [n for n in verse if i * phrase <= n.onset < (i + 1) * phrase]
+        new = [n for n in notes if i * phrase <= n.onset - v2[0] < (i + 1) * phrase]
+        if src:
+            assert new[-1].pitch == src[-1].pitch
 
 
 def test_section_score_rejects_stuck_melody():
@@ -324,3 +337,32 @@ def test_chords_follow_melody_and_forced_cadence(tmp_path):
     path = write_arrangement(melody, chords, GRID, 0, tmp_path / "arr.mid")
     notes = read_notes(path)
     assert len(notes) > len(melody)  # 有和弦和貝斯
+
+
+def test_voice_range_follows_seed():
+    seed = [57, 60, 62, 64, 67] * 4 + [69] * 4
+    voice = voice_for(seed, SongSettings())
+    assert voice.high == 72  # 種子最高音 + 3
+    assert voice_for([*seed, 84], SongSettings()).high == 72  # 單一個轉譜錯的高音不算
+    assert voice.high - voice.low <= 15
+    high_seed = voice_for([70, 74, 79, 82, 84], SongSettings())
+    assert high_seed.high == 79  # 最多 G5
+
+
+def test_copy_check_catches_shifted_phrase():
+    step = GRID.step
+    ref_pitches = [64, 62, 60, 62, 64, 64, 67, 65]
+    ref = [
+        Note(i * 2 * step * 0.01, (i * 2 + 2) * step * 0.01, p) for i, p in enumerate(ref_pitches)
+    ]
+    check = CopyCheck({"ref": ref}, GRID)
+    # 移調 5 個半音、整句往後挪、節奏差 1 個 16 分 → 還是抓得到
+    copied = [
+        Event(40 * step + i * 2 * step + (step if i == 3 else 0), step, p + 5)
+        for i, p in enumerate(ref_pitches[:5])
+    ]
+    assert check.phrase_copies(copied) >= 1
+    assert check.penalty(copied, 0.45) < 0.5
+    # 同樣的音高、節奏完全不同 → 不算
+    other = [Event(i * 5 * step, step, p) for i, p in enumerate(ref_pitches[:5])]
+    assert check.phrase_copies(other) == 0
