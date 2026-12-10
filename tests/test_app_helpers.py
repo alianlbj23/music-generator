@@ -156,6 +156,31 @@ def test_run_generation_output_wiring(tmp_path, monkeypatch):
     assert "沒有生成出音符" in result[7 + 5]  # 第 2 個候選是空的
 
 
+def test_run_generation_failure_puts_reason_in_status_line(tmp_path, monkeypatch):
+    """失敗原因要寫在按鈕下方的狀態列，不能只靠右上角會消失的訊息。"""
+    monkeypatch.setattr(app_mod, "OUTPUTS_DIR", tmp_path)
+    midi = write_sample("twinkle", tmp_path / "t.mid")
+    song = app_mod.Song("小星星", str(midi), None, 24.0)
+    warnings = []
+    monkeypatch.setattr(app_mod.gr, "Warning", warnings.append)
+    result = app_mod.run_generation([song], 10, 0.95, 2, 7, _no_progress, 500, 5)
+    assert len(result) == 1 + app_mod.MAX_CANDIDATES * 6
+    status = result[0]
+    assert status.startswith("❌") and "「小星星」" in status and "建議" in status
+    assert warnings and warnings[0] in status  # 右上角跳出同樣的訊息
+    # 失敗時保留上一次的候選結果
+    assert all(isinstance(x, dict) and x.get("__type__") == "update" for x in result[1:])
+    # 狀態列已經是失敗原因，恢復按鈕時不能被「請看右上角」蓋掉
+    after, _ = app_mod.unlock_after_generation(status)
+    assert after == status
+
+
+def test_run_generation_without_songs_explains_in_status_line(monkeypatch):
+    monkeypatch.setattr(app_mod.gr, "Warning", lambda msg: None)
+    result = app_mod.run_generation([], 10, 0.95, 2, 7, _no_progress)
+    assert "請先上傳" in result[0]
+
+
 # ---------------------------------------------------------------- 處理中／生成中的狀態提示
 
 

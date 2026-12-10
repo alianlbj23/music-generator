@@ -355,8 +355,30 @@ def _song_row_updates(songs: list[Song]):
     return updates
 
 
+def generation_failed_status(message: str) -> str:
+    """生成失敗時，按鈕下方狀態列顯示的文字（跟右上角跳出的訊息相同）。"""
+    return f"❌ 生成沒有完成：{message}"
+
+
 # progress 必須放在 *seed_ranges 前面（位置參數），Gradio 才會注入進度條並追蹤 AMT 的 tqdm
 def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress=gr.Progress(track_tqdm=True), *seed_ranges):  # fmt: skip
+    """生成並更新狀態列與候選結果。
+
+    失敗時不丟 gr.Error：丟出例外的話輸出不會更新，狀態列就看不到原因。改成把原因
+    寫進狀態列、候選結果維持原樣，另外在右上角跳出同樣的訊息。
+    """
+    try:
+        return _run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress, *seed_ranges)  # fmt: skip
+    except gr.Error as exc:
+        message = str(exc.message)
+    except Exception as exc:  # noqa: BLE001 - 轉成中文訊息顯示給使用者
+        log.exception("生成失敗")
+        message = friendly_error(exc)
+    gr.Warning(message)
+    return [generation_failed_status(message), *(gr.skip() for _ in range(MAX_CANDIDATES * 6))]
+
+
+def _run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress, *seed_ranges):
     from melody_gen.generate import MAX_DRAFTS, generate, load_seed
     from melody_gen.key import align_seeds, describe_shifts
     from melody_gen.pianoroll import plot_pianoroll
@@ -365,84 +387,76 @@ def run_generation(songs, length_sec, top_p, n_candidates, rand_seed, progress=g
     if not songs:
         raise gr.Error("請先上傳至少一首歌（mp3 或 MIDI），等它處理完成後再按生成。")
     cfg = load_config()
-    try:
-        n_candidates = int(n_candidates)
-        seed_value = int(rand_seed) if rand_seed else random.randint(1, 1_000_000)
-        seeds = []
-        for i, s in enumerate(songs):
-            start, length = seed_ranges[2 * i], seed_ranges[2 * i + 1]
-            if start is None or length is None:
-                raise InvalidInputError(f"請填寫「{s.name}」的種子起點和長度")
-            seeds.append(load_seed(s.melody_midi, float(start), float(length), name=s.name))
+    n_candidates = int(n_candidates)
+    seed_value = int(rand_seed) if rand_seed else random.randint(1, 1_000_000)
+    seeds = []
+    for i, s in enumerate(songs):
+        start, length = seed_ranges[2 * i], seed_ranges[2 * i + 1]
+        if start is None or length is None:
+            raise InvalidInputError(f"請填寫「{s.name}」的種子起點和長度")
+        seeds.append(load_seed(s.melody_midi, float(start), float(length), name=s.name))
 
-        key_note = ""
-        if cfg.generation.align_keys:
-            seeds, shifts = align_seeds(seeds)
-            key_note = describe_shifts([s.name for s in songs], shifts)
-            if key_note:
-                log.info("種子移調：%s", shifts)
+    key_note = ""
+    if cfg.generation.align_keys:
+        seeds, shifts = align_seeds(seeds)
+        key_note = describe_shifts([s.name for s in songs], shifts)
+        if key_note:
+            log.info("種子移調：%s", shifts)
 
-        work = _session_dir()
-        progress(0.02, desc="載入模型（第一次會下載，請稍候）")
+    work = _session_dir()
+    progress(0.02, desc="載入模型（第一次會下載，請稍候）")
 
-        def gen_progress(frac: float, msg: str) -> None:
-            progress(0.05 + 0.75 * frac, desc=msg)
+    def gen_progress(frac: float, msg: str) -> None:
+        progress(0.05 + 0.75 * frac, desc=msg)
 
-        results = generate(
-            seeds,
-            length_sec=float(length_sec),
-            top_p=float(top_p),
-            seed=seed_value,
-            n_candidates=n_candidates,
-            oversample=cfg.generation.oversample,
-            out_dir=work,
-            progress=gen_progress,
-        )
-        references = {s.name: to_monophonic(read_notes(s.melody_midi)) for s in songs}
-        outputs = []
-        for i in range(MAX_CANDIDATES):
-            if i >= len(results):
-                outputs += [gr.Group(visible=False), None, None, None, None, ""]
-                continue
-            r = results[i]
-            progress(0.8 + 0.2 * i / len(results), desc=f"試聽檔與相似度：候選 {i + 1}")
-            if not r.notes or r.midi_path is None:
-                outputs += [gr.Group(visible=True), None, None, None, None, "這個候選沒有生成出音符，請再試一次。"]  # fmt: skip
-                continue
-            wav = _try_render(r.midi_path, r.midi_path.with_suffix(".wav"))
-            sims = compare(r.notes, references, cfg.similarity)
-            top = max(sims, key=lambda x: x.score, default=None)
-            highlight = None
-            if top and top.generated_start_sec is not None:
-                highlight = (top.generated_start_sec, top.generated_start_sec + top.window_sec)
-            roll = plot_pianoroll(
-                r.notes, r.midi_path.with_suffix(".png"), title=f"Candidate {i + 1}",
-                highlight=highlight,
-            )  # fmt: skip
-            outputs += [
-                gr.Group(visible=True),
-                wav,
-                str(r.midi_path),
-                wav,
-                str(roll),
-                similarity_markdown(sims, cfg.similarity.warn_threshold),
-            ]
-        progress(1.0, desc="完成")
-        log.info("生成完成：%s（seed=%s）", work, seed_value)
-        drafts = min(n_candidates * cfg.generation.oversample, MAX_DRAFTS)
-        picked = (
-            f"（從 {drafts} 段裡自動挑出的 {n_candidates} 段）" if drafts > n_candidates else ""
-        )
-        return [
-            f"✅ 生成完成，結果在下面的「④ 結果」{picked}。{key_note}"
-            f"亂數種子：{seed_value}（填入「進階設定」可重現同樣結果）",
-            *outputs,
+    results = generate(
+        seeds,
+        length_sec=float(length_sec),
+        top_p=float(top_p),
+        seed=seed_value,
+        n_candidates=n_candidates,
+        oversample=cfg.generation.oversample,
+        out_dir=work,
+        progress=gen_progress,
+    )
+    references = {s.name: to_monophonic(read_notes(s.melody_midi)) for s in songs}
+    outputs = []
+    for i in range(MAX_CANDIDATES):
+        if i >= len(results):
+            outputs += [gr.Group(visible=False), None, None, None, None, ""]
+            continue
+        r = results[i]
+        progress(0.8 + 0.2 * i / len(results), desc=f"試聽檔與相似度：候選 {i + 1}")
+        if not r.notes or r.midi_path is None:
+            outputs += [gr.Group(visible=True), None, None, None, None, "這個候選沒有生成出音符，請再試一次。"]  # fmt: skip
+            continue
+        wav = _try_render(r.midi_path, r.midi_path.with_suffix(".wav"))
+        sims = compare(r.notes, references, cfg.similarity)
+        top = max(sims, key=lambda x: x.score, default=None)
+        highlight = None
+        if top and top.generated_start_sec is not None:
+            highlight = (top.generated_start_sec, top.generated_start_sec + top.window_sec)
+        roll = plot_pianoroll(
+            r.notes, r.midi_path.with_suffix(".png"), title=f"Candidate {i + 1}",
+            highlight=highlight,
+        )  # fmt: skip
+        outputs += [
+            gr.Group(visible=True),
+            wav,
+            str(r.midi_path),
+            wav,
+            str(roll),
+            similarity_markdown(sims, cfg.similarity.warn_threshold),
         ]
-    except gr.Error:
-        raise
-    except Exception as exc:  # noqa: BLE001 - 轉成中文訊息顯示給使用者
-        log.exception("生成失敗")
-        raise gr.Error(friendly_error(exc)) from exc
+    progress(1.0, desc="完成")
+    log.info("生成完成：%s（seed=%s）", work, seed_value)
+    drafts = min(n_candidates * cfg.generation.oversample, MAX_DRAFTS)
+    picked = f"（從 {drafts} 段裡自動挑出的 {n_candidates} 段）" if drafts > n_candidates else ""
+    return [
+        f"✅ 生成完成，結果在下面的「④ 結果」{picked}。{key_note}"
+        f"亂數種子：{seed_value}（填入「進階設定」可重現同樣結果）",
+        *outputs,
+    ]
 
 
 # ---------------------------------------------------------------- 版面

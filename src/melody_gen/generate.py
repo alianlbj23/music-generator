@@ -78,16 +78,40 @@ def load_seed(midi: str | Path, start_sec: float, length_sec: float, name: str =
         raise InvalidInputError("種子起點必須是 0 或正數（秒）")
     if not (isinstance(length_sec, int | float) and 0 < length_sec <= max_seed):
         raise InvalidInputError(f"種子長度必須大於 0 且不超過 {max_seed:g} 秒")
+    name = name or Path(midi).stem
     notes = to_monophonic(read_notes(midi))
     if not notes:
-        raise InvalidInputError("這個 MIDI 裡找不到任何音符")
+        raise InvalidInputError(f"「{name}」裡找不到任何旋律音符，請換一首歌或換一個檔案。")
     seg = clip_notes(notes, float(start_sec), float(start_sec) + float(length_sec))
     if not seg:
-        last = max(n.end for n in notes)
         raise InvalidInputError(
-            f"在 {start_sec:g}～{start_sec + length_sec:g} 秒之間沒有音符（這首歌約 {last:.0f} 秒）"
+            _empty_range_message(notes, float(start_sec), float(length_sec), name)
         )
-    return Seed(notes=seg, length_sec=float(length_sec), name=name or Path(midi).stem)
+    return Seed(notes=seg, length_sec=float(length_sec), name=name)
+
+
+def _empty_range_message(notes: Sequence[Note], start: float, length: float, name: str) -> str:
+    """種子範圍裡沒有音符時的說明：哪首歌、哪一段，以及建議改成的起點。"""
+    end = start + length
+    last = max(n.end for n in notes)
+    head = (
+        f"「{name}」的種子範圍 {round(start, 2):g}～{round(end, 2):g} 秒之間沒有音符"
+        f"（這首歌的旋律約 {last:.0f} 秒）。"
+    )
+    after = [n.start for n in notes if n.start >= end]
+    before = [n.end for n in notes if n.end <= start]
+    if after:
+        nxt = min(after)
+        # 往前取到 0.5 秒，跟滑桿的單位一致，也讓第一個音完整落在範圍內
+        suggest = max(0.0, (nxt // 0.5) * 0.5)
+        tip = f"最近的音從 {nxt:.1f} 秒開始，建議把起點改成 {suggest:g} 秒左右"
+        if not before:  # 選在第一個音之前：多半是前奏
+            tip += "（前奏常常沒有人聲旋律，從主歌開始選效果通常比較好）"
+    else:
+        prev = max(before)
+        suggest = max(0.0, ((prev - length) // 0.5) * 0.5)
+        tip = f"最後一個音在 {prev:.1f} 秒結束，建議把起點往前移到 {suggest:g} 秒左右"
+    return f"{head}{tip}；或對照這首歌旋律圖上的橘色音符，選一段有音的範圍。"
 
 
 def notes_to_events(notes: Sequence[Note], instrument: int = MELODY_INSTRUMENT) -> list[int]:

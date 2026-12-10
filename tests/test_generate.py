@@ -5,6 +5,7 @@ import pytest
 from melody_gen.generate import (
     MAX_TOTAL_SEC,
     Seed,
+    _empty_range_message,
     build_prompt,
     events_to_notes,
     generate,
@@ -51,6 +52,28 @@ def test_load_seed_rejects_bad_ranges(ode_midi, start, length):
 def test_load_seed_empty_range_explains(ode_midi):
     with pytest.raises(ValueError, match="沒有音符"):
         load_seed(ode_midi, 500, 5)
+
+
+def test_empty_range_message_names_song_and_suggests_start():
+    notes = [Note(12.3, 13, 60), Note(200, 341.6, 62)]
+    msg = _empty_range_message(notes, 0.13, 10.0, "雪の華")
+    assert "「雪の華」" in msg
+    assert "0.13～10.13 秒" in msg
+    assert "建議把起點改成 12 秒" in msg
+    assert "前奏" in msg
+
+
+def test_empty_range_message_after_last_note_suggests_earlier_start():
+    notes = [Note(1, 2, 60), Note(20, 30, 62)]
+    msg = _empty_range_message(notes, 100, 10.0, "song")
+    assert "100～110 秒" in msg
+    assert "往前移到 20 秒" in msg
+    assert "前奏" not in msg
+
+
+def test_load_seed_empty_range_uses_song_name(ode_midi):
+    with pytest.raises(ValueError, match="「我的歌」"):
+        load_seed(ode_midi, 500, 5, name="我的歌")
 
 
 def test_build_prompt_concatenates_in_order():
