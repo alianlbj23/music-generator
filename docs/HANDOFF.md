@@ -323,7 +323,7 @@ AMT 的上下文只有 1024 token（約 340 個音、最多約 95 秒），直�
 
 使用者指定：**模型都在 gx10 上跑，不要在 Mac 上跑**（M1 一首要 75～95 秒，而且人聲分離模型要另外下載）。
 
-- 連線：`ssh gx10`（使用者 `k503`，NVIDIA GB10、aarch64）。
+- 連線：`ssh gx10`（NVIDIA GB10、aarch64）。
 - **不要動 `~/workspace/music-generator`**：使用者的 app 從那裡執行。開發版另外放在 `~/workspace/music-generator-dev`，用 rsync 同步，不含 `.git`。`models`、`external`、`soundfonts`、`tools`、`outputs/cache` 是 symlink，指到正式版。
   ```bash
   rsync -a --delete --exclude .venv --exclude models --exclude external --exclude outputs \
@@ -352,7 +352,7 @@ AMT 的上下文只有 1024 token（約 340 個音、最多約 95 秒），直�
 2. 連上 gx10：
    - gx10 只在使用者的 Tailscale 網路裡，新電腦要先登入同一個 tailnet。
    - 把新電腦的 SSH 公鑰加進 gx10 的 `~/.ssh/authorized_keys`。
-   - 在 `~/.ssh/config` 加上 `Host gx10`（`User k503`，HostName 用 tailnet 位址或 MagicDNS 名稱，可以問使用者）。
+   - 在 `~/.ssh/config` 加上 `Host gx10`（登入帳號和 HostName〔tailnet 位址或 MagicDNS 名稱〕都問使用者）。
    - 位址不寫在這裡，因為 repo 是公開的。
 3. 把程式碼同步到 gx10：
    - 有 rsync 的機器（macOS、Linux），用上面的 rsync 指令。
