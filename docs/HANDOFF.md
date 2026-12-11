@@ -342,6 +342,34 @@ AMT 的上下文只有 1024 token（約 340 個音、最多約 95 秒），直�
   - 他們只讀譜面文字，沒有聽 wav。
   - 每一輪的問題清單就是下一版的修改依據。
 
+**從另一台電腦接手：**
+
+2026-12-11 驗證過以下兩件事：
+- 在 gx10 上從 GitHub 重新 clone `feat/song-form`，執行 `uv sync --frozen`，再跑 `pytest -m "not slow and not gpu"`：462 個通過，ruff 乾淨。
+- 用這份 clone 的程式碼跑 `~/melody-eval/scripts/sim.py v5`，結果和原本一樣。
+
+1. 取得程式碼：`git clone` 之後執行 `git switch feat/song-form`（PR #13）。
+2. 連上 gx10：
+   - gx10 只在使用者的 Tailscale 網路裡，新電腦要先登入同一個 tailnet。
+   - 把新電腦的 SSH 公鑰加進 gx10 的 `~/.ssh/authorized_keys`。
+   - 在 `~/.ssh/config` 加上 `Host gx10`（`User k503`，HostName 用 tailnet 位址或 MagicDNS 名稱，可以問使用者）。
+   - 位址不寫在這裡，因為 repo 是公開的。
+3. 把程式碼同步到 gx10：
+   - 有 rsync 的機器（macOS、Linux），用上面的 rsync 指令。
+   - Windows 沒有 rsync，改用內建的 tar 和 ssh（在專案資料夾執行）：
+     ```bat
+     tar -c --exclude=.venv --exclude=models --exclude=external --exclude=outputs --exclude=soundfonts --exclude=tools --exclude=data --exclude=.git --exclude=__pycache__ -f - . | ssh gx10 "tar -x -f - -C ~/workspace/music-generator-dev"
+     ```
+     tar 不會刪除 gx10 上多出來的舊檔案。如果有刪除或改名檔案，要自己到 gx10 上刪。
+4. 評估：`ssh gx10 'nohup ~/melody-eval/run.sh v6 > ~/melody-eval/run-v6.log 2>&1 &'`。等 log 出現 `ALL_DONE` 後，再跑 `sim.py v6`。
+5. 不會跟著過去的東西：
+   - Claude 的記憶；
+   - 之前審查 agent 的對話；
+   - 量化審查自己寫的分析腳本（`an4.py`，放在 Mac 的暫存資料夾，已經被清掉）。
+
+   需要的脈絡都寫在這份文件裡。量化審查的指標定義見 10.5，新的 agent 重寫腳本就好。
+6. `~/melody-eval/` 只有 gx10 上這一份：評估腳本、5 首 mp3、各版輸出約 1.8 GB。依規則它不進 git；如果 gx10 要重灌，先把它備份到別處。
+
 ### 10.4 踩過的坑
 
 | 現象 | 原因／解法 |
