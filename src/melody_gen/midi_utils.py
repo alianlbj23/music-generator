@@ -60,12 +60,21 @@ def read_notes(path: str | Path) -> list[Note]:
 
 
 def write_notes(
-    notes: Iterable[Note], path: str | Path, program: int = 0, channel: int = 0
+    notes: Iterable[Note],
+    path: str | Path,
+    program: int = 0,
+    channel: int = 0,
+    bpm: float | None = None,
 ) -> Path:
-    """把音符寫成單軌 MIDI（120 BPM），program 是 General MIDI 音色。"""
+    """把音符寫成單軌 MIDI，program 是 General MIDI 音色。
+
+    bpm：旋律本身的速度。有給的話 MIDI 的速度設成它，在 DAW 裡打開時小節線會對齊；
+    沒給就用 120 BPM（音符的實際時間都一樣）。
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    per_sec = _TICKS_PER_BEAT * 1_000_000 / _TEMPO
+    tempo = round(60_000_000 / bpm) if bpm else _TEMPO
+    per_sec = _TICKS_PER_BEAT * 1_000_000 / tempo
     events: list[tuple[int, int, mido.Message]] = []
     for n in notes:
         on = round(n.start * per_sec)
@@ -78,7 +87,7 @@ def write_notes(
     mid = mido.MidiFile(ticks_per_beat=_TICKS_PER_BEAT)
     track = mido.MidiTrack()
     mid.tracks.append(track)
-    track.append(mido.MetaMessage("set_tempo", tempo=_TEMPO, time=0))
+    track.append(mido.MetaMessage("set_tempo", tempo=tempo, time=0))
     track.append(mido.Message("program_change", channel=channel, program=program, time=0))
     last = 0
     for tick, _, msg in events:

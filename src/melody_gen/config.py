@@ -41,6 +41,9 @@ class GenerationConfig:
     max_seed_sec: float = 30.0
     min_pitch: int = 48
     max_pitch: int = 84
+    mode: str = "song"  # 預設的長度：song = 整首歌、clip = 片段
+    song_drafts: int = 6  # 整首歌模式：每個段落生成幾版、挑一版
+    song_target_sec: float = 200.0  # 整首歌模式：目標長度（實際長度依速度和曲式而定）
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,12 @@ def parse_config(data: dict) -> Config:
         raise InvalidInputError("config.toml 的 oversample 必須介於 1 到 5")
     if not 0 < g.max_seed_sec <= 60:
         raise InvalidInputError("config.toml 的 max_seed_sec 必須大於 0 且不超過 60 秒")
+    if g.mode not in ("song", "clip"):
+        raise InvalidInputError('config.toml 的 mode 必須是 "song" 或 "clip"')
+    if not 1 <= g.song_drafts <= 8:
+        raise InvalidInputError("config.toml 的 song_drafts 必須介於 1 到 8")
+    if not 90 <= g.song_target_sec <= 300:
+        raise InvalidInputError("config.toml 的 song_target_sec 必須介於 90 到 300 秒")
     if not 0 <= g.min_pitch < g.max_pitch <= 127:
         raise InvalidInputError("config.toml 的 min_pitch / max_pitch 必須在 0～127 且 min < max")
     srv = cfg.server

@@ -53,6 +53,12 @@ max_seed_sec = 30.0
 # 旋律音域（MIDI 音高），生成時只保留這個範圍內的音
 min_pitch = 48
 max_pitch = 84
+# 預設的長度："song" = 整首歌（約 3 分鐘，有主歌、導歌、副歌、橋段）；"clip" = 片段（5～60 秒）
+mode = "song"
+# 整首歌模式：每個段落生成幾版、自動挑一版。越多越好但越慢（Apple M1 上每版約 3～8 秒）
+song_drafts = 6
+# 整首歌模式：目標長度（秒）。實際長度依原曲速度和曲式而定，約在 0.8～1.2 倍之間
+song_target_sec = 200
 
 [update]
 # GitHub repo 網址，例如 "https://github.com/your-name/melody-gen"
